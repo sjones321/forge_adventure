@@ -546,6 +546,7 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
                     if (liveReady() && (live.choiceOpen() || live.cardSheetOpen() || live.modeSheetOpen())) {
                         orderGrip = -1;
                         draggingOrder = false;
+                        if (live.leaveStuckBrowse()) return true;
                         live.pressCancel();
                         return true;
                     }
@@ -883,6 +884,7 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
                     // Card and mode sheets draw OK on the action row. A click that missed
                     // the cards still has to reach that button. Inspect already returned.
                     if (pressAction(sw, sh)) return true;
+                    if (liveReady() && live.leaveStuckBrowse()) return true;
                     return true;
                 }
                 if (lookTop) {
@@ -1106,19 +1108,20 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
                 }
                 dragDist = Math.max(dragDist, dist(pressX, pressY, mx, my));
                 if (pressingCluster) {
-                    if (liveReady() && !draggingCluster && clusterOwner == BattlefieldLayout.StripOwner.YOU
+                    boolean tap = HandLayout.isTap(dragDist, pressTime);
+                    if (liveReady() && tap && clusterOwner == BattlefieldLayout.StripOwner.YOU
                             && youBadge.contains(mx, my)) {
                         live.selectPlayer(true);
-                    } else if (liveReady() && !draggingCluster && clusterOwner == BattlefieldLayout.StripOwner.ENEMY
+                    } else if (liveReady() && tap && clusterOwner == BattlefieldLayout.StripOwner.ENEMY
                             && themBadge.contains(mx, my)) {
                         live.selectPlayer(false);
-                    } else if (!draggingCluster && targeting() && clusterOwner == BattlefieldLayout.StripOwner.YOU
+                    } else if (tap && targeting() && clusterOwner == BattlefieldLayout.StripOwner.YOU
                             && youBadge.contains(mx, my)) {
                         clickShockTarget();
-                    } else if (!draggingCluster && targeting() && clusterOwner == BattlefieldLayout.StripOwner.ENEMY
+                    } else if (tap && targeting() && clusterOwner == BattlefieldLayout.StripOwner.ENEMY
                             && themBadge.contains(mx, my)) {
                         clickShockTarget();
-                    } else if (!draggingCluster && phase == Phase.ATTACKERS && selected != null
+                    } else if (tap && phase == Phase.ATTACKERS && selected != null
                             && clusterOwner == BattlefieldLayout.StripOwner.ENEMY && themBadge.contains(mx, my)) {
                         tryAttack(selected);
                     }
@@ -2046,6 +2049,8 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
     /**
      * Life/avatar is the player. Emblems and commander pips near the badge
      * must not eat this click when the player is a legal target.
+     * Join often has no local InputSelectTargets — still select on press so a
+     * small tremor cannot turn the badge into a cluster drag and skip the aim.
      */
     private boolean pressPlayerCluster() {
         boolean you = youBadge.contains(mx, my);
@@ -2060,7 +2065,8 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
                 live.selectPlayer(false);
                 return true;
             }
-            return false;
+            // Target ask is open; do not start dragging the life cluster.
+            return true;
         }
         pressingCluster = true;
         draggingCluster = false;
@@ -3052,7 +3058,7 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
             boolean sheet = live.cardSheetOpen() || live.modeSheetOpen();
             boolean clickPick = (live.choiceOpen() || sheet) && !live.choiceNeedsConfirm();
             BattlefieldLive.Pic pic = live.picture();
-            boolean revealYes = pic != null && pic.mayReveal;
+            boolean revealYes = pic != null && (pic.mayReveal || pic.mayTake);
             boolean shock = pic != null && pic.landEtb;
             BattlefieldLayout.ActionBox[] slots = cluster.actions;
             if (live.pickSheetOpen() && !shock) {
@@ -4234,14 +4240,14 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         if (!liveReady() || !live.pickSheetOpen()) return false;
         if (live.orderSheet() || live.placingSheet() || live.amountOpen()) return false;
         BattlefieldLive.Pic pic = live.picture();
-        if (pic == null || pic.mayCast || pic.landEtb || pic.mayReveal) return false;
+        if (pic == null || pic.mayCast || pic.landEtb || pic.mayReveal || pic.mayTake) return false;
         return pic.sheet.size() >= 3;
     }
 
     private int sheetHit(float w, float h) {
         if (liveReady()) {
             BattlefieldLive.Pic pic = live.picture();
-            if (pic != null && pic.mayCast) {
+            if (pic != null && (pic.mayCast || pic.mayTake)) {
                 return BattlefieldLayout.cascadeIndex(w, h, sheetCount(), pic.hitIndex, mx, my,
                         sheetScroll, sheetHandBand());
             }
@@ -7300,10 +7306,7 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         if (pic == null || pic.strikes.isEmpty()) return false;
         float w = Math.max(1f, Gdx.graphics.getWidth());
         float h = Math.max(1f, Gdx.graphics.getHeight());
-        BattlefieldLayout.PlayerCluster you = BattlefieldLayout.clusterAt(
-                w, h, BattlefieldLayout.StripOwner.YOU, youDx, youDy);
-        BattlefieldLayout.PlayerCluster them = BattlefieldLayout.clusterAt(
-                w, h, BattlefieldLayout.StripOwner.ENEMY, enemyDx, enemyDy);
+        shownStrikes = pic.strikes == null ? List.of() : new ArrayList<>(pic.strikes);
         placeRow(w, h, false, BattlefieldLayout.Row.LAND);
         placeRow(w, h, false, BattlefieldLayout.Row.TOKEN);
         placeRow(w, h, false, BattlefieldLayout.Row.PLANESWALKER);
@@ -7345,19 +7348,8 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
             }
             Perm planeswalker = strike.planeswalkerId == 0 ? null : permById(strike.planeswalkerId);
             snapIfUnplaced(planeswalker);
-            float x1;
-            float y1;
-            if (planeswalker != null) {
-                x1 = planeswalker.cx < 2f && planeswalker.cy < 2f ? planeswalker.tx : planeswalker.cx;
-                y1 = planeswalker.cx < 2f && planeswalker.cy < 2f ? planeswalker.ty : planeswalker.cy;
-            } else if (strike.defenderIsYou) {
-                x1 = you.life.x;
-                y1 = you.life.y;
-            } else {
-                x1 = them.life.x;
-                y1 = them.life.y;
-            }
-            bashes.add(aimBash(attacker, planeswalker, x1, y1,
+            float[] aim = attackAim(attacker);
+            bashes.add(aimBash(attacker, planeswalker, aim[0], aim[1],
                     planeswalker == null && strike.defenderIsYou,
                     planeswalker == null && !strike.defenderIsYou));
         }
@@ -9110,7 +9102,7 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         int n = pic.sheet.size();
         boolean handBand = sheetHandBand();
         syncSheetScroll(w, h);
-        boolean cascade = pic.mayCast;
+        boolean cascade = pic.mayCast || pic.mayTake;
         HandLayout.Pose[] poses = cascade
                 ? BattlefieldLayout.cascadeRow(w, h, n, pic.hitIndex, sheetScroll, handBand)
                 : BattlefieldLayout.revealedRow(w, h, n, sheetScroll, handBand);
@@ -9608,7 +9600,7 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         BattlefieldLive.ShownCard tile = sheetTile(hit);
         if (tile == null || tile.name == null || tile.name.isBlank()) return;
         HandLayout.Pose rest;
-        if (pic.mayCast) {
+        if (pic.mayCast || pic.mayTake) {
             HandLayout.Pose[] cascade = BattlefieldLayout.cascadeRow(
                     w, h, pic.sheet.size(), pic.hitIndex, sheetScroll, sheetHandBand());
             rest = hit >= 0 && hit < cascade.length ? cascade[hit]

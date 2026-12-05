@@ -66,6 +66,7 @@ import forge.util.URLValidator;
 import forge.gamemodes.match.input.Input;
 import forge.gamemodes.match.input.InputAttack;
 import forge.gamemodes.match.input.InputBlock;
+import forge.gamemodes.match.input.InputConfirm;
 import forge.gamemodes.match.input.InputConfirmMulligan;
 import forge.gamemodes.match.input.InputLockUI;
 import forge.gamemodes.match.input.InputLondonMulligan;
@@ -138,8 +139,15 @@ public final class BattlefieldLive {
     private volatile Thread gameThread;
     private final Object matchGate = new Object();
     private volatile MatchGui gui = new MatchGui();
-    /** The host's match GUI. Forge asks GuiBase for it when the local seat is created. */
+    /**
+     * Host window's MatchGui only. Stock Forge calls getNewGuiGame() for the
+     * LOCAL seat. Tiny's REMOTE seat must get RemoteClientGuiGame, not this.
+     */
     private static volatile IGuiGame netGui;
+    /** True after getNewGuiGame handed Host MatchGui to Steve's LOCAL slot. */
+    private static volatile boolean hostLocalGuiIssued;
+    /** True after Tiny's remote yield skips Steve's empty phases (her NAP). */
+    private static volatile boolean remoteNapSkipSeeded;
     /** Forge's stock duel port. No join password on this protocol. */
     private static final int DUEL_PORT = 36743;
     private volatile boolean weHosted;
@@ -228,6 +236,14 @@ public final class BattlefieldLive {
      */
     private String emptyPassLatch = "";
     private boolean emptyPassSent;
+    private String passTraceLatch = "";
+    private String skipPhaseLatch = "";
+    /** Her Main this turn already showed "Waiting for Tiny" / her play. */
+    private String otherMainHoldKey = "";
+    private boolean otherMainHeld;
+    /** Cleared leftover HIS-turn End Turn yield when her turn or her blockers started. */
+    private boolean clearedEndTurnOnOtherTurn;
+    private boolean clearedEndTurnOnHerBlockers;
     /** Full-state resync landed; wait for the next prompt before empty auto-pass. */
     private volatile boolean resyncAwaitPrompt;
     /** Last picture() was still toss / keep / mulligan. Leaving that window resets the latch. */
@@ -260,6 +276,8 @@ public final class BattlefieldLive {
     private volatile long searchAutoNoteUntil;
     /** One auto-take per Forge list-select input. */
     private volatile String listAutoSig;
+    /** DigUntil / Hei Bai just revealed. Confirm shows the one hit as Take / Decline. */
+    private volatile boolean flipUntilHitPending;
     /** Cause on screen, then smoke, then the commander yes/no. */
     private static final long DEATH_BEAT_MS = 520L;
     /** After Yes/No, the next picture() writes where Forge actually put the commander. */
@@ -561,9 +579,32 @@ public final class BattlefieldLive {
         // Play or Draw still has no hand, so the lobby stays. The dealt hand is on the
         // game-view player, not the openView copy, so rebind before testing the hand.
         gui.assignPlayers();
+        if (gameInProgress(view)) return true;
         PlayerView you = gui.human;
         if (you == null || you.getHand() == null || you.getHand().isEmpty()) return false;
         return view.getPlayers() != null && view.getPlayers().size() >= 2;
+    }
+
+    /**
+     * Toss / Play-or-Draw is over. An empty hand (Honden discard, cleanup)
+     * is still the battlefield — never the flip screen.
+     */
+    private static boolean gameInProgress(GameView view) {
+        if (view == null) return false;
+        try {
+            if (view.getPhase() != null) return true;
+            if (view.getTurn() >= 1) return true;
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            if (view.getPlayers() == null) return false;
+            for (PlayerView player : view.getPlayers()) {
+                if (player == null) continue;
+                if (player.getZoneSize(ZoneType.Battlefield) > 0) return true;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return false;
     }
 
     /**
@@ -608,7 +649,7 @@ public final class BattlefieldLive {
     boolean lobbyPrompt() {
         if (gui == null || failed) return false;
         if (gui.getGameView() == null) return false;
-        if (ready()) return false;
+        if (gameInProgress(gui.getGameView()) || ready()) return false;
         return gui.okEnabled || gui.cancelEnabled;
     }
 
@@ -626,6 +667,7 @@ public final class BattlefieldLive {
     boolean matchOpening() {
         if (gui == null || failed || !netSession) return false;
         if (gui.getGameView() == null) return false;
+        if (gameInProgress(gui.getGameView())) return false;
         return !ready();
     }
 
@@ -684,16 +726,62 @@ public final class BattlefieldLive {
      * goes through {@link #seatController()} like Resolve / Pass.
      */
     void endTurn() {
-        if (otherHumanHasTheTurn() && topStackId() == 0) {
-            landTrace("endTurn BLOCK otherHuman " + phaseShort() + " " + turnLine());
+        Input input;
+        try {
+            input = humanInput();
+        } catch (RuntimeException ignored) {
+            input = null;
+        }
+        PassVerdict verdict = decidePass(input);
+        boolean thisSeatPass = input instanceof InputPassPriority && thisSeatPassInput(input);
+        // Join has no local InputPassPriority (humanInput is null). Her click
+        // still yields HER remaining steps. Host never takes this path.
+        if (joinerSeat()) {
+            if (pregameChoice()) {
+                passTrace("BLOCK", "endTurn join pregame", input);
+                return;
+            }
+            SeatPrompt kind = seatPrompt();
+            if (kind == SeatPrompt.ATTACK || kind == SeatPrompt.BLOCK) {
+                passTrace("BLOCK", "endTurn join " + kind, input);
+                return;
+            }
+            IGameController controller = seatController();
+            PlayerView self = gui == null ? null : gui.human;
+            if (controller == null || self == null) {
+                passTrace("BLOCK", "endTurn join no-controller", input);
+                return;
+            }
+            passTrace("SEND", "endTurn join this-seat stock-yield " + verdict.why, input);
+            try {
+                if (kind == SeatPrompt.PASS || (gui != null && gui.okEnabled)) {
+                    controller.selectButtonOk();
+                }
+            } catch (RuntimeException ignored) {
+            }
+            try {
+                controller.sendYieldUpdate(new YieldUpdate.SetAutoPassUntilEndOfTurn(self, true));
+            } catch (RuntimeException ignored) {
+            }
             return;
         }
-        Input input = humanInput();
-        if (input instanceof InputPassPriority) {
+        if (thisSeatPass) {
+            // Stock End Turn: pass this-seat priority, then yield until EOT.
+            // own-main-legal / own-turn-show-pass must not abort — he clicked
+            // End Turn to leave the rest of THIS turn. FOREIGN never reaches
+            // here, so her seat is not walked.
+            passTrace("SEND", "endTurn this-seat stock-yield " + verdict.why, input);
             pressCancel();
             return;
         }
+        if ("FOREIGN".equals(verdict.decision) || "UNPINNED".equals(verdict.decision)
+                || "BLOCK".equals(verdict.decision)) {
+            passTrace(verdict.decision, "endTurn " + verdict.why, input);
+            return;
+        }
+        passTrace("SEND", "endTurn this-seat " + verdict.why, input);
         pressOk();
+        if (otherHumanHasTheTurn()) return;
         IGameController controller = seatController();
         PlayerView self = gui == null ? null : gui.human;
         if (controller != null && self != null) {
@@ -794,10 +882,13 @@ public final class BattlefieldLive {
     /** Forge is waiting for him to click a target. Not mana, not priority. */
     boolean choosingTarget() {
         try {
-            return humanInput() instanceof InputSelectTargets;
+            if (humanInput() instanceof InputSelectTargets) return true;
         } catch (RuntimeException ignored) {
-            return false;
+            /* Join has no local InputSelectTargets — prompt below. */
         }
+        // Joiner only has NetGameController. Lavabelly / Shock still paint a
+        // target prompt on this window; treat that like InputSelectTargets.
+        return joinerSeat() && promptLooksLikeTarget();
     }
 
     /** A battlefield card Forge will accept for the current target ask. */
@@ -805,14 +896,19 @@ public final class BattlefieldLive {
         return card != null && gui.isSelectable(card);
     }
 
-    /** A player Forge will accept for the current target ask. */
+    /**
+     * Life/avatar click should aim this seat. Host uses Forge's SA check.
+     * Join uses the prompt — there is no local InputSelectTargets to inspect.
+     */
     boolean legalPlayerTarget(boolean you) {
         if (!choosingTarget()) return false;
         PlayerView view = you ? gui.human : gui.opponent;
         if (view == null) return false;
         try {
             Input input = humanInput();
-            if (!(input instanceof InputSelectTargets)) return false;
+            if (!(input instanceof InputSelectTargets)) {
+                return promptAllowsPlayerTarget();
+            }
             PlayerControllerHuman human = humanController();
             if (human == null || human.getGame() == null) return promptAllowsPlayerTarget();
             Player player = null;
@@ -826,23 +922,36 @@ public final class BattlefieldLive {
             java.lang.reflect.Field saField = InputSelectTargets.class.getDeclaredField("sa");
             saField.setAccessible(true);
             SpellAbility sa = (SpellAbility) saField.get(input);
-            if (sa == null || !sa.canTarget(player)) return false;
+            if (sa == null || !sa.canTarget(player)) {
+                // Prompt still asks for a player (Lavabelly). Send the click;
+                // Forge rejects it if the seat is truly illegal.
+                return promptAllowsPlayerTarget();
+            }
             java.lang.reflect.Field mustField = InputSelectTargets.class.getDeclaredField("mustTargetFiltered");
             mustField.setAccessible(true);
-            if (mustField.getBoolean(input)) return false;
+            if (mustField.getBoolean(input)) return promptAllowsPlayerTarget();
             java.lang.reflect.Field filterField = InputSelectTargets.class.getDeclaredField("filter");
             filterField.setAccessible(true);
             @SuppressWarnings("unchecked")
             java.util.function.Predicate<Object> filter =
                     (java.util.function.Predicate<Object>) filterField.get(input);
-            return filter == null || filter.test(player);
+            if (filter != null && !filter.test(player)) return promptAllowsPlayerTarget();
+            return true;
         } catch (ReflectiveOperationException | RuntimeException ignored) {
             return promptAllowsPlayerTarget();
         }
     }
 
+    private boolean promptLooksLikeTarget() {
+        if (gui == null || gui.prompt == null) return false;
+        String prompt = gui.prompt.toLowerCase(Locale.ROOT);
+        return prompt.contains("target") || prompt.contains("choose a ")
+                || prompt.contains("select target") || prompt.contains("select a target");
+    }
+
     private boolean promptAllowsPlayerTarget() {
-        String prompt = gui.prompt == null ? "" : gui.prompt.toLowerCase(Locale.ROOT);
+        if (gui == null || gui.prompt == null) return false;
+        String prompt = gui.prompt.toLowerCase(Locale.ROOT);
         return prompt.contains("player") || prompt.contains("opponent") || prompt.contains("any target");
     }
 
@@ -1062,7 +1171,7 @@ public final class BattlefieldLive {
             }
             return pickSheetOpen();
         }
-        if (pending.mayCast || pending.mayReveal || pending.landEtb) return false;
+        if (pending.mayCast || pending.mayReveal || pending.mayTake || pending.landEtb) return false;
         if (pending.destinationSplit && pending.max <= 1) return false;
         if (pending.revealOnly || pending.ordering || pending.amounting || pending.placing) return true;
         if (pending.holdForOk) return true;
@@ -1071,6 +1180,7 @@ public final class BattlefieldLive {
 
     String actionWord() {
         Choice pending = choice;
+        if (pending != null && pending.mayTake) return "Take";
         if (pending != null && pending.mayReveal) return "Reveal";
         if (pending != null && pending.mayCast) return "Cast";
         if (pending != null && pending.landEtb) return pending.payLifeWord;
@@ -1098,14 +1208,27 @@ public final class BattlefieldLive {
     }
 
     /**
-     * Her Main, empty stack, and he has nothing to say. Hide Pass so a habit
-     * click does not walk her land. Upkeep / draw / combat still auto-pass.
+     * Live Input is not this window's. Do not paint a Pass that would
+     * answer Tiny. When the live Input is his, show Pass.
      */
     String otherHumanWaitLabel() {
-        if (!otherHumanProtectMain()) return null;
+        Input input;
+        try {
+            input = humanInput();
+        } catch (RuntimeException ignored) {
+            input = null;
+        }
+        if (thisSeatPassInput(input) || input instanceof InputAttack || input instanceof InputBlock) {
+            return null;
+        }
         if (choice != null || xAsk != null || choosingTarget()) return null;
         if (cardSheetOpen() || pickSheetOpen() || modeSheetOpen() || listSheetActive()) return null;
         if (pregameChoice() || attackingNow() || blockingNow()) return null;
+        if (foreignAnsweringInput() == null && input != null && !(input instanceof InputLockUI)) {
+            return null;
+        }
+        if (isThisSeat(engineTurnPlayer())) return null;
+        if (!otherHumanHasTheTurn() && foreignAnsweringInput() == null) return null;
         return otherHumanName() + " is playing";
     }
 
@@ -1138,8 +1261,9 @@ public final class BattlefieldLive {
     }
 
     private boolean hisTurn(GameView view) {
-        if (view == null || gui.human == null || view.getPlayerTurn() == null) return false;
-        return view.getPlayerTurn().getId() == gui.human.getId();
+        PlayerView turn = engineTurnPlayer();
+        if (turn == null && view != null) turn = view.getPlayerTurn();
+        return isThisSeat(turn);
     }
 
     private boolean someoneDeclaredAttack() {
@@ -1181,6 +1305,7 @@ public final class BattlefieldLive {
     String cancelText() {
         Choice pending = choice;
         if (pending != null && pending.landEtb) return "Enters Tapped";
+        if (pending != null && pending.mayTake) return "Decline";
         if (pending != null && (pending.mayCast || pending.mayReveal)) return "Don't";
         if (blockingChoiceSheet() || pickSheetOpen()) {
             String label = gui.cancelLabel;
@@ -1201,7 +1326,7 @@ public final class BattlefieldLive {
 
     boolean cancelOn() {
         Choice pending = choice;
-        if (pending != null && (pending.mayCast || pending.mayReveal || pending.landEtb)) return true;
+        if (pending != null && (pending.mayCast || pending.mayReveal || pending.mayTake || pending.landEtb)) return true;
         if (pending != null && pending.cancelBlocked) return false;
         if (pending != null && pending.allowCancel) return true;
         if (pending != null && pending.kind != Choice.Kind.LINES) return pending.min <= 0;
@@ -1214,6 +1339,13 @@ public final class BattlefieldLive {
     void pressSheet(int index) {
         Choice pending = choice;
         if (pending != null) {
+            if (pending.revealOnly || flipUntilSheet(pending)) {
+                if (index >= 0 && pending.kind == Choice.Kind.CARDS && !pending.revealOnly) {
+                    pending.toggle(index);
+                }
+                leaveStuckBrowse();
+                return;
+            }
             if (pending.kind == Choice.Kind.CARDS) pending.toggle(index);
             return;
         }
@@ -1274,9 +1406,13 @@ public final class BattlefieldLive {
     void pressOk() {
         Choice pending = choice;
         if (pending != null) {
-            if (pending.landEtb && pending.picked.isEmpty()
-                    && pending.cards != null && !pending.cards.isEmpty()) {
-                pending.picked.add(0);
+            if (pending.picked.isEmpty() && pending.cards != null && !pending.cards.isEmpty()) {
+                if (pending.landEtb) pending.picked.add(0);
+                else if (pending.mayTake) {
+                    int hitAt = pending.hitIndex >= 0 && pending.hitIndex < pending.cards.size()
+                            ? pending.hitIndex : 0;
+                    pending.picked.add(hitAt);
+                }
             }
             pending.submit();
             return;
@@ -1307,15 +1443,36 @@ public final class BattlefieldLive {
         controller.selectButtonOk();
     }
 
+    /**
+     * Reveal-until / Hei Bai browse must close. Submit the hit — do not
+     * leave a dead overlay. Esc and click-off use this.
+     */
+    boolean leaveStuckBrowse() {
+        Choice pending = choice;
+        if (pending == null) return false;
+        if (!(pending.revealOnly || flipUntilSheet(pending))) return false;
+        if (!pending.revealOnly && pending.picked.isEmpty() && pending.cards != null
+                && !pending.cards.isEmpty()) {
+            pending.picked.add(pending.cards.size() - 1);
+        }
+        pending.submit();
+        return true;
+    }
+
     void pressCancel() {
         Choice pending = choice;
         if (pending != null) {
+            if (pending.revealOnly || flipUntilSheet(pending)) {
+                leaveStuckBrowse();
+                return;
+            }
             pending.cancel();
             return;
         }
         IGameController controller = seatController();
         if (controller == null) return;
         if (blockForeignMulligan("pressCancel")) return;
+        if (blockOtherHumanWalk("pressCancel")) return;
         if (gui.cancelEnabled || (listSheetActive() && listOptional())) {
             if ("Mulligan".equals(gui.cancelLabel)) {
                 seenMulligans++;
@@ -1651,8 +1808,9 @@ public final class BattlefieldLive {
         pic.yourHandCount = you == null ? 0 : you.getZoneSize(ZoneType.Hand);
         pic.theirHandCount = them == null ? 0 : them.getZoneSize(ZoneType.Hand);
         pic.prompt = gui.prompt == null ? "" : gui.prompt;
-        PlayerView turn = view.getPlayerTurn();
-        pic.owner = turn != null && you != null && turn.getId() == you.getId()
+        PlayerView turn = engineTurnPlayer();
+        if (turn == null) turn = view.getPlayerTurn();
+        pic.owner = isThisSeat(turn)
                 ? BattlefieldLayout.StripOwner.YOU
                 : BattlefieldLayout.StripOwner.ENEMY;
         pic.phase = strip(view.getPhase());
@@ -1782,6 +1940,7 @@ public final class BattlefieldLive {
             pic.amounting = pending.amounting;
             pic.mayCast = pending.mayCast;
             pic.mayReveal = pending.mayReveal;
+            pic.mayTake = pending.mayTake;
             pic.landEtb = pending.landEtb;
             pic.destinationSplit = pending.destinationSplit;
             pic.hitIndex = pending.hitIndex;
@@ -3500,11 +3659,23 @@ public final class BattlefieldLive {
             if (owned != null) return owned;
         }
         IGameController current = gui.getGameController();
-        if (current != null) return current;
+        if (current != null && controllerOwnsThisSeat(current)) return current;
         for (IGameController controller : gui.getOriginalGameControllers()) {
-            if (controller != null) return controller;
+            if (controllerOwnsThisSeat(controller)) return controller;
         }
         return null;
+    }
+
+    /** Never the first foreign human — that auto-fired Tiny's Mulligan / Auto. */
+    private boolean controllerOwnsThisSeat(IGameController controller) {
+        if (!(controller instanceof PlayerControllerHuman human)) return false;
+        try {
+            Player player = human.getPlayer();
+            if (player == null || player.getView() == null) return false;
+            return isThisSeat(player.getView());
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     /** Tiny's Join window. The host has a local match and must not take this path. */
@@ -3623,6 +3794,10 @@ public final class BattlefieldLive {
                 gui = new MatchGui();
                 gui.born = gen;
                 netGui = gui;
+                hostLocalGuiIssued = false;
+                remoteNapSkipSeeded = false;
+                clearedEndTurnOnOtherTurn = false;
+                clearedEndTurnOnHerBlockers = false;
             }
             hostLobby(gen);
         }, "Duel host");
@@ -3711,6 +3886,10 @@ public final class BattlefieldLive {
                 clientLobby = null;
                 clientSlot = -1;
                 netGui = null;
+                hostLocalGuiIssued = false;
+                remoteNapSkipSeeded = false;
+                clearedEndTurnOnOtherTurn = false;
+                clearedEndTurnOnHerBlockers = false;
                 // boundGen == netGen means a newer Host already took the port. Leave that listen up.
                 if (boundGen != 0 && boundGen != netGen.get()) releaseBoundServer();
             }
@@ -3737,6 +3916,10 @@ public final class BattlefieldLive {
 
     private void releaseNet() {
         netGui = null;
+        hostLocalGuiIssued = false;
+        remoteNapSkipSeeded = false;
+        clearedEndTurnOnOtherTurn = false;
+        clearedEndTurnOnHerBlockers = false;
         serverLobby = null;
         clientLobby = null;
         clientSlot = -1;
@@ -4567,8 +4750,12 @@ public final class BattlefieldLive {
      * Forge's mulligan flag is only the bottom pick; Keep uses the button labels.
      */
     private boolean pregameChoice() {
-        if (answeringMulligan() || otherMulligan() || lobbyPrompt() || hostPregame()) return true;
         GameView view = gui == null ? null : gui.getGameView();
+        if (gameInProgress(view)) return false;
+        // A live phase means the game is on. Leftover Keep/Mulligan labels
+        // must not BLOCK his first InputPassPriority (11:30:18 UP + pregame).
+        if (view != null && view.getPhase() != null) return false;
+        if (answeringMulligan() || otherMulligan() || lobbyPrompt() || hostPregame()) return true;
         if (view != null && view.isMulligan()) return true;
         if (view != null && view.getPhase() == null) return true;
         String cancel = gui == null || gui.cancelLabel == null ? "" : gui.cancelLabel;
@@ -4622,6 +4809,9 @@ public final class BattlefieldLive {
             stackPassForId = Integer.MIN_VALUE;
             stackPassStep = 0;
             stackVisibleAt = 0L;
+            otherMainHoldKey = "";
+            otherMainHeld = false;
+            passTraceLatch = "";
         }
     }
 
@@ -4647,10 +4837,12 @@ public final class BattlefieldLive {
 
     /** Tiny's turn on this host window. Ash does not count. */
     private boolean otherHumanHasTheTurn() {
-        GameView view = gui == null ? null : gui.getGameView();
-        if (view == null) return false;
         try {
-            PlayerView turn = view.getPlayerTurn();
+            PlayerView turn = engineTurnPlayer();
+            if (turn == null) {
+                GameView view = gui == null ? null : gui.getGameView();
+                turn = view == null ? null : view.getPlayerTurn();
+            }
             if (turn == null || isThisSeat(turn)) return false;
             return !playerIsComputer(turn);
         } catch (RuntimeException ignored) {
@@ -4672,33 +4864,59 @@ public final class BattlefieldLive {
     }
 
     /**
-     * Host wait on her Main: empty stack and this seat has no instant / flash.
-     * Empty upkeep, draw, and combat still auto-pass. A real stack NAP is not this.
+     * She still has Main priority: empty stack and this seat has no instant /
+     * flash. Whose priority, not "can she play later". His empty NAP after a
+     * fetch, land, or spell auto-yields. Empty upkeep, draw, and combat still
+     * auto-pass. A real stack NAP is not this.
      */
     private boolean otherHumanProtectMain() {
         if (!otherHumanMainPhase()) return false;
         if (topStackId() != 0) return false;
-        return !heCanRespondNow() && !livePlayableNow();
+        if (thisSeatHasPriorityNap()) return false;
+        return !heCanRespondNow();
     }
 
     /**
-     * Stack is up and this seat can answer, or she already passed and it is
-     * a real NAP. Empty-stack Main is not that.
+     * Stack is up and this seat can answer, or this seat holds empty NAP
+     * with a real instant / flash. His hand land on her turn is not that.
      */
     private boolean mayAnswerOtherHumanPriority() {
         if (!otherHumanHasTheTurn()) return false;
-        if (topStackId() == 0) return heCanRespondNow() || livePlayableNow();
-        return heCanRespondNow() || livePlayableNow() || thisSeatHoldsPriority();
+        if (topStackId() == 0) return thisSeatHasPriorityNap() && heCanRespondNow();
+        return heCanRespondNow() || thisSeatHasPriorityNap();
     }
 
-    /** Habit Pass / OK that would walk her Main land or spell. */
+    /** Habit Pass / OK that would answer Tiny's Input. His Input is never this. */
     private boolean blockOtherHumanWalk(String via) {
-        if (!otherHumanProtectMain()) return false;
+        Input input;
+        try {
+            input = humanInput();
+        } catch (RuntimeException ignored) {
+            input = null;
+        }
+        if (thisSeatPassInput(input) || input instanceof InputAttack || input instanceof InputBlock) {
+            return false;
+        }
         if (choice != null || xAsk != null || choosingTarget()) return false;
         if (cardSheetOpen() || pickSheetOpen() || modeSheetOpen() || listSheetActive()) return false;
-        if (pregameChoice() || attackingNow() || blockingNow()) return false;
-        landTrace(via + " BLOCK otherHuman " + phaseShort() + " " + turnLine());
-        return true;
+        if (pregameChoice() || attackingNow() || blockingNow()) {
+            if (foreignPregameInput() != null && thisSeatPregameInput() == null) {
+                pregameTrace("FOREIGN", via + " no-this-seat-while-other-pregame", foreignPregameInput());
+                return true;
+            }
+            return false;
+        }
+        PlayerView owner = inputOwner(input);
+        if (owner != null && !isThisSeat(owner)) {
+            passTrace("FOREIGN", via + " input-seat-not-this-window", input);
+            return true;
+        }
+        if (foreignAnsweringInput() != null || input == null || input instanceof InputLockUI) {
+            if (!otherHumanHasTheTurn() && foreignAnsweringInput() == null) return false;
+            passTrace("BLOCK", via + " no-this-seat-input", input);
+            return true;
+        }
+        return false;
     }
 
     private String phaseShort() {
@@ -4745,13 +4963,418 @@ public final class BattlefieldLive {
     }
 
     /**
+     * This seat currently holds empty-stack priority: Forge's bit, a prompt
+     * that names us, and a phase line that matches. A stale Upkeep prompt
+     * after MAIN1 starts is not this. "Waiting for Tiny" and her fetch
+     * search are not this.
+     */
+    private boolean thisSeatHasPriorityNap() {
+        if (pregameChoice()) return false;
+        if (topStackId() != 0) return false;
+        if (!thisSeatHoldsPriority()) return false;
+        if (gui == null) return false;
+        String prompt = gui.prompt == null ? "" : gui.prompt;
+        String low = prompt.toLowerCase(Locale.ROOT);
+        if (low.contains("waiting for")) return false;
+        if (low.contains("yielding until")) return false;
+        if (thisSeatSearching() || otherSeatSearching()) return false;
+        if (!promptPhaseAgrees()) return false;
+        String name = seatName();
+        if (name != null && !name.isBlank() && prompt.contains("Priority:")) {
+            if (!prompt.contains("Priority: " + name)) return false;
+        }
+        // Her unused Main is hers first. His NAP after fetch/land/spell is
+        // only real after she already held that Main ("Waiting for Tiny").
+        if (otherHumanMainPhase() && !otherMainAlreadyHeld()) return false;
+        return true;
+    }
+
+    private String otherMainHoldKey() {
+        GameView view = gui == null ? null : gui.getGameView();
+        int turn = view == null ? -1 : view.getTurn();
+        return turn + "|" + phaseShort();
+    }
+
+    /**
+     * She already had this Main: Host saw "Waiting for Tiny", her search,
+     * or her land. An 80ms InputLockUI leftover from Draw is not that.
+     */
+    private boolean otherMainAlreadyHeld() {
+        noteOtherMainHold();
+        return otherMainHeld && otherMainHoldKey.equals(otherMainHoldKey());
+    }
+
+    private void noteOtherMainHold() {
+        if (!otherHumanMainPhase()) return;
+        String key = otherMainHoldKey();
+        if (!key.equals(otherMainHoldKey)) {
+            otherMainHoldKey = key;
+            otherMainHeld = false;
+        }
+        if (otherMainHeld) return;
+        String prompt = gui == null || gui.prompt == null ? "" : gui.prompt.toLowerCase(Locale.ROOT);
+        if (prompt.contains("waiting for")
+                || otherSeatSearching()
+                || landPlayBusy()) {
+            otherMainHeld = true;
+            landTrace("otherMain HELD " + phaseShort() + " " + currentInputLine() + " " + turnLine());
+        }
+    }
+
+    private boolean thisSeatPassInput(Input input) {
+        if (!(input instanceof InputPassPriority)) return false;
+        try {
+            return isThisSeat(input.getOwner());
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * His UPKEEP or DRAW, strip RED / don't-stop, empty stack.
+     * GREEN still waits. Not Main, not combat, not her seat.
+     */
+    private boolean thisSeatRedEmptyUpkeepOrDraw() {
+        GameView view = gui == null ? null : gui.getGameView();
+        PhaseType phase = null;
+        try {
+            phase = view == null ? null : view.getPhase();
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+        if (phase != PhaseType.UPKEEP && phase != PhaseType.DRAW) return false;
+        if (topStackId() != 0) return false;
+        int step = enemyStripIndex(phase);
+        return step >= 0 && phaseYields(true, step);
+    }
+
+    private static final class PassVerdict {
+        final String decision;
+        final String why;
+        PassVerdict(String decision, String why) {
+            this.decision = decision;
+            this.why = why;
+        }
+    }
+
+    private static final class InputSnap {
+        final Input input;
+        final PlayerView owner;
+        InputSnap(Input input, PlayerView owner) {
+            this.input = input;
+            this.owner = owner;
+        }
+        String key() {
+            return (input == null ? "null" : Integer.toHexString(System.identityHashCode(input)))
+                    + "|" + seatLine(owner);
+        }
+        boolean answering() {
+            return input != null && !(input instanceof InputLockUI);
+        }
+        String line() {
+            return (input == null ? "null" : input.getClass().getSimpleName()) + ":" + seatLine(owner);
+        }
+    }
+
+    /**
+     * Host answers only this window's live Input. Foreign Input is never
+     * OK / empty-pass / End Turn. Missing Input is not a reason to OK.
+     */
+    private PassVerdict decidePass(Input input) {
+        if (pregameChoice()) return new PassVerdict("BLOCK", "pregame");
+        PlayerView owner = inputOwner(input);
+        if (input == null || input instanceof InputLockUI) {
+            return new PassVerdict("BLOCK", "no-this-seat-input");
+        }
+        if (owner == null) return new PassVerdict("UNPINNED", "inputSeat-unknown");
+        if (!isThisSeat(owner)) return new PassVerdict("FOREIGN", "input-seat-not-this-window");
+        InputSnap other = foreignAnsweringInput();
+        if (other != null) {
+            return new PassVerdict("FOREIGN", "other-seat-live-input " + other.line());
+        }
+        if (input instanceof InputConfirmMulligan || input instanceof InputLondonMulligan) {
+            return new PassVerdict("BLOCK", "mulligan");
+        }
+        SeatPrompt kind = seatPrompt(input);
+        if (kind == SeatPrompt.OTHER) return new PassVerdict("BLOCK", "not-pass-input");
+        if (joinerSeat() && ownMainPhase() && kind == SeatPrompt.PASS) {
+            return new PassVerdict("BLOCK", "join-own-main-she-clicks");
+        }
+        if (ownMainPhase() && (heCanRespondNow() || livePlayableNow()
+                || mainWithLand() || localHasAvailableActions())) {
+            return new PassVerdict("BLOCK", "own-main-legal");
+        }
+        // His turn: GREEN / legal stops still show Pass. RED empty UP/DR
+        // auto-pass when the strip says don't-stop. Missing Tiny NAP-skip
+        // must BLOCK — 10-27x SEND then LockUI waited on her Input.
+        if (kind == SeatPrompt.PASS && isThisSeat(engineTurnPlayer())) {
+            if (thisSeatRedEmptyUpkeepOrDraw()) {
+                if (!remoteNapSkipSeeded) {
+                    return new PassVerdict("BLOCK", "own-turn-show-pass no-remote-nap-skip");
+                }
+                return new PassVerdict("SEND", "this-seat-red-empty-up-dr");
+            }
+            return new PassVerdict("BLOCK", "own-turn-show-pass");
+        }
+        if (!ownMainPhase() && heCanRespondNow()) {
+            return new PassVerdict("HIDE", "his-response");
+        }
+        // Her turn: his RED / no-stop empty UP/DR NAP auto-passes. The draw
+        // event already happened — this is only the empty priority window.
+        if (kind == SeatPrompt.PASS && otherHumanHasTheTurn() && thisSeatRedEmptyUpkeepOrDraw()) {
+            return new PassVerdict("SEND", "nap-her-red-empty-up-dr");
+        }
+        if (asksSomething(gui == null ? null : gui.prompt)) {
+            return new PassVerdict("BLOCK", "prompt-asks");
+        }
+        if (kind == SeatPrompt.ATTACK && heCanDeclareAttack()) {
+            return new PassVerdict("BLOCK", "can-attack");
+        }
+        if (kind == SeatPrompt.BLOCK && heCanDeclareBlock()) {
+            return new PassVerdict("BLOCK", "can-block");
+        }
+        if (gui != null && !gui.okEnabled && kind == SeatPrompt.PASS) {
+            return new PassVerdict("BLOCK", "ok-off");
+        }
+        return new PassVerdict("SEND", "this-seat-empty-pass");
+    }
+
+    private void passTrace(String decision, String why, Input input) {
+        PlayerView owner = input == null ? null : inputOwner(input);
+        if (owner == null && input != null) {
+            for (InputSnap snap : scanLiveInputs()) {
+                if (snap.input == input && snap.owner != null) {
+                    owner = snap.owner;
+                    break;
+                }
+            }
+        }
+        landTrace("pass TRACE seat=" + seatName()
+                + " inputClass=" + (input == null ? "null" : input.getClass().getSimpleName())
+                + " inputSeat=" + (owner == null ? (input == null ? "?" : seatLine(gui == null ? null : gui.human)) : seatLine(owner))
+                + " paintedTurn=" + seatLine(engineTurnPlayer())
+                + " turnPlayer=" + seatLine(turnPlayer())
+                + " priPlayer=" + seatLine(priorityPlayer())
+                + " phase=" + phaseShort()
+                + " stack=" + topStackId()
+                + " legal=" + (heCanRespondNow() || (ownMainPhase() && (mainWithLand() || livePlayableNow())))
+                + " others=[" + otherInputsLine() + "]"
+                + " decision=" + decision
+                + " why=" + why
+                + " mulliganCount=" + seatMulliganCount(owner)
+                + " handSize=" + seatHandSize(owner)
+                + " " + turnLine());
+    }
+
+    private static PlayerView inputOwner(Input input) {
+        if (input == null) return null;
+        try {
+            return input.getOwner();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private PlayerView turnPlayer() {
+        PlayerView engine = engineTurnPlayer();
+        if (engine != null) return engine;
+        try {
+            GameView view = gui == null ? null : gui.getGameView();
+            return view == null ? null : view.getPlayerTurn();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    /** Engine turn, not a stale GameView pin on Tiny. */
+    private PlayerView engineTurnPlayer() {
+        try {
+            if (match != null && match.getGame() != null) {
+                Player player = match.getGame().getPhaseHandler().getPlayerTurn();
+                if (player != null) return player.getView();
+            }
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            GameView view = gui == null ? null : gui.getGameView();
+            return view == null ? null : view.getPlayerTurn();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private PlayerView priorityPlayer() {
+        GameView view = gui == null ? null : gui.getGameView();
+        if (view != null && view.getPlayers() != null) {
+            try {
+                for (PlayerView player : view.getPlayers()) {
+                    if (player != null && player.getHasPriority()) return player;
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (match != null && match.getGame() != null) {
+            try {
+                Player player = match.getGame().getPhaseHandler().getPriorityPlayer();
+                if (player != null) return player.getView();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private List<InputSnap> scanLiveInputs() {
+        LinkedHashMap<String, InputSnap> seen = new LinkedHashMap<>();
+        if (match != null) {
+            try {
+                for (PlayerControllerHuman human : match.getHumanControllers()) {
+                    InputSnap snap = snapController(human);
+                    if (snap != null) seen.put(snap.key(), snap);
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (gui != null) {
+            try {
+                for (IGameController controller : gui.getOriginalGameControllers()) {
+                    InputSnap snap = snapController(controller);
+                    if (snap != null) seen.put(snap.key(), snap);
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        InputSnap mine = snapController(humanController());
+        if (mine != null) seen.put(mine.key(), mine);
+        return new ArrayList<>(seen.values());
+    }
+
+    private InputSnap snapController(IGameController controller) {
+        if (!(controller instanceof PlayerControllerHuman human)) return null;
+        try {
+            if (human.getInputProxy() == null) return null;
+            Input input = human.getInputProxy().getInput();
+            PlayerView owner = inputOwner(input);
+            if (owner == null) {
+                try {
+                    Player player = human.getPlayer();
+                    if (player != null) owner = player.getView();
+                } catch (RuntimeException ignored) {
+                }
+            }
+            return new InputSnap(input, owner);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private InputSnap foreignAnsweringInput() {
+        for (InputSnap snap : scanLiveInputs()) {
+            if (snap.owner != null && !isThisSeat(snap.owner) && !playerIsComputer(snap.owner)
+                    && snap.answering()) {
+                return snap;
+            }
+        }
+        return null;
+    }
+
+    private String otherInputsLine() {
+        StringBuilder out = new StringBuilder();
+        for (InputSnap snap : scanLiveInputs()) {
+            if (out.length() > 0) out.append(',');
+            out.append(snap.line());
+        }
+        return out.toString();
+    }
+
+    /**
+     * End Turn yields HIS remaining steps only. Clear before her DRAW (her turn)
+     * and before her Declare Blockers. Do not walk her seat.
+     */
+    private void clearExpiredEndTurnYield() {
+        boolean herTurn = otherHumanHasTheTurn();
+        boolean herBlockers = otherHumanDeclareBlockers();
+        if (!herTurn && !herBlockers) {
+            clearedEndTurnOnOtherTurn = false;
+            clearedEndTurnOnHerBlockers = false;
+            return;
+        }
+        if (herTurn && clearedEndTurnOnOtherTurn && !herBlockers) return;
+        if (herBlockers && clearedEndTurnOnHerBlockers) return;
+        IGameController controller = seatController();
+        PlayerView self = gui == null ? null : gui.human;
+        if (controller == null || self == null) return;
+        PlayerControllerHuman human = humanController();
+        boolean on = false;
+        try {
+            on = human != null && human.getYieldController() != null
+                    && human.getYieldController().autoPassUntilEndOfTurn();
+        } catch (RuntimeException ignored) {
+        }
+        if (!on) {
+            if (herTurn) clearedEndTurnOnOtherTurn = true;
+            if (herBlockers) clearedEndTurnOnHerBlockers = true;
+            return;
+        }
+        if (herTurn) clearedEndTurnOnOtherTurn = true;
+        if (herBlockers) clearedEndTurnOnHerBlockers = true;
+        landTrace("endTurn yield CLEAR " + (herBlockers ? "herBlockers " : "otherHuman ")
+                + phaseShort() + " " + turnLine());
+        controller.sendYieldUpdate(new YieldUpdate.SetAutoPassUntilEndOfTurn(self, false));
+    }
+
+    /** Tiny is declaring blockers. His End Turn yield must not skip that Input. */
+    private boolean otherHumanDeclareBlockers() {
+        GameView view = gui == null ? null : gui.getGameView();
+        if (view == null) return false;
+        try {
+            return view.getPhase() == PhaseType.COMBAT_DECLARE_BLOCKERS;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    /** Prompt "Phase:" line matches the GameView phase. Stale text is not a NAP. */
+    private boolean promptPhaseAgrees() {
+        if (gui == null || gui.prompt == null) return true;
+        String prompt = gui.prompt.toLowerCase(Locale.ROOT);
+        if (!prompt.contains("phase:")) return true;
+        GameView view = gui.getGameView();
+        if (view == null) return true;
+        try {
+            PhaseType phase = view.getPhase();
+            if (phase == null) return true;
+            return promptDescribesPhase(prompt, phase);
+        } catch (RuntimeException ignored) {
+            return true;
+        }
+    }
+
+    private static boolean promptDescribesPhase(String prompt, PhaseType phase) {
+        return switch (phase) {
+            case UPKEEP -> prompt.contains("upkeep");
+            case DRAW -> prompt.contains("draw");
+            case MAIN1 -> prompt.contains("precombat");
+            case MAIN2 -> prompt.contains("postcombat");
+            case COMBAT_BEGIN -> prompt.contains("beginning of combat");
+            case COMBAT_DECLARE_ATTACKERS -> prompt.contains("declare attackers");
+            case COMBAT_DECLARE_BLOCKERS -> prompt.contains("declare blockers");
+            case COMBAT_FIRST_STRIKE_DAMAGE -> prompt.contains("first strike");
+            case COMBAT_DAMAGE -> prompt.contains("combat damage") && !prompt.contains("first strike");
+            case COMBAT_END -> prompt.contains("end of combat");
+            case END_OF_TURN -> prompt.contains("end of turn") || prompt.contains("end step");
+            case CLEANUP -> prompt.contains("cleanup");
+            default -> true;
+        };
+    }
+
+    /**
      * Empty-pass and stack auto-OK are this seat only. Host InputAttack /
      * InputBlock still count when the has-priority bit is late. Tiny's
      * InputPassPriority on a shared host GUI does not.
      */
     private boolean thisSeatMayAutoYield() {
         if (pregameChoice()) return false;
-        if (otherHumanProtectMain()) return false;
+        if (foreignAnsweringInput() != null) return false;
         if (discardAsk(gui == null ? null : gui.prompt)) return false;
         if (landPlayBusy()) return false;
         if (choice != null && !passChoice()) return false;
@@ -4782,6 +5405,7 @@ public final class BattlefieldLive {
 
     private void considerStackPass() {
         if (!matchRunning() || pregameChoice() || resyncBlocksAutoPass()) return;
+        if (foreignAnsweringInput() != null) return;
         if (otherHumanHasTheTurn() && (heCanRespondNow() || livePlayableNow())) return;
         if (!thisSeatMayAutoYield()) return;
         if (landPlayBusy()) return;
@@ -4822,6 +5446,40 @@ public final class BattlefieldLive {
     }
 
     /**
+     * Tiny's RemoteClient yield is empty by default. After Host passes Steve's
+     * upkeep the engine creates her NAP InputPassPriority and waits forever
+     * (13:09:40.614 LockUI waiting-for-Tiny). Seed skip of HIS phases on her
+     * yield so Game-0 mayAutoPass her empty NAP. Host never clicks her Input.
+     */
+    private void seedRemoteNapSkip() {
+        if (remoteNapSkipSeeded || match == null) return;
+        try {
+            List<PlayerControllerHuman> humans = match.getHumanControllers();
+            if (humans == null || humans.size() < 2) return;
+            boolean seeded = false;
+            for (PlayerControllerHuman remote : humans) {
+                if (!remote.isRemoteClient()) continue;
+                PlayerView remoteView = remote.getLocalPlayerView();
+                if (remoteView == null) continue;
+                for (PlayerControllerHuman other : humans) {
+                    PlayerView otherView = other.getLocalPlayerView();
+                    if (otherView == null || otherView.equals(remoteView)) continue;
+                    for (PhaseType phase : PhaseType.values()) {
+                        // Her Declare Blockers is her Input. Do not mayAutoPass it.
+                        if (phase == PhaseType.COMBAT_DECLARE_BLOCKERS) continue;
+                        remote.getYieldController().setSkipPhase(otherView, phase, true);
+                    }
+                    seeded = true;
+                    landTrace("remoteNapSkip seed remote=" + seatLine(remoteView)
+                            + " skipWhenTurn=" + seatLine(otherView));
+                }
+            }
+            if (seeded) remoteNapSkipSeeded = true;
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    /**
      * His priority or combat prompt, empty stack, and Forge has no legal play
      * for him. Pass the input itself — do not click the Pass button, which can
      * reopen a hidden sheet. Cyan cards, ghosts, a target ask, or Yes/No wait.
@@ -4833,13 +5491,20 @@ public final class BattlefieldLive {
                 if (!"pregame".equals(emptyPassLatch)) {
                     emptyPassLatch = "pregame";
                     emptyPassSent = true;
-                    landTrace("emptyPass BLOCK pregame pick=" + seatName()
-                            + " " + turnLine() + " prompt=[" + (gui.prompt == null ? "" : gui.prompt) + "]");
+                    InputSnap foreign = foreignPregameInput();
+                    Input mine = thisSeatPregameInput();
+                    Input shown = mine != null ? mine : (foreign == null ? null : foreign.input);
+                    String decision = foreign != null && mine == null ? "FOREIGN" : "BLOCK";
+                    passTrace(decision, "pregame considerEmptyPass", shown);
+                    pregameTrace(decision, "considerEmptyPass",
+                            foreign != null ? foreign : (mine == null ? null : new InputSnap(mine, inputOwner(mine))));
                 }
             }
             return;
         }
+        seedRemoteNapSkip();
         if (resyncBlocksAutoPass()) return;
+        clearExpiredEndTurnYield();
         if (landPlayBusy()) return;
         InputPassPriority pass = null;
         boolean clickOk = false;
@@ -4848,53 +5513,28 @@ public final class BattlefieldLive {
             if (cardSheetOpen() || pickSheetOpen() || modeSheetOpen() || listSheetActive()) return;
             if (triggerUseAsk(gui.prompt) || discardAsk(gui.prompt)) return;
             if (topStackId() != 0) return;
-            Input input;
-            try {
-                input = humanInput();
-            } catch (RuntimeException ignored) {
-                input = null;
-            }
+            Input input = thisSeatLiveInput();
             rememberEmptyPassKey(input);
-            String prompt = gui.prompt == null ? "" : gui.prompt;
-            if (otherHumanProtectMain()) {
-                if (!emptyPassSent) {
-                    emptyPassSent = true;
-                    landTrace("emptyPass BLOCK otherHuman " + phaseShort() + " " + turnLine()
-                            + " prompt=[" + prompt + "]");
-                }
+            PassVerdict verdict = decidePass(input);
+            String key = emptyPassKey(input) + "|" + verdict.decision + "|" + verdict.why;
+            if (!key.equals(passTraceLatch)) {
+                passTraceLatch = key;
+                passTrace(verdict.decision, verdict.why, input);
+            }
+            if (!"SEND".equals(verdict.decision)) {
+                if (!emptyPassSent) emptyPassSent = true;
                 return;
             }
             if (!thisSeatMayAutoYield()) return;
-            SeatPrompt kind = seatPrompt(input);
-            if (kind == SeatPrompt.OTHER) return;
-            if (heCanRespondNow() || livePlayableNow() || localHasAvailableActions()) return;
-            if (kind == SeatPrompt.PASS && mainWithLand()) return;
-            if (kind == SeatPrompt.PASS && joinerSeat() && ownMainPhase()
-                    && (mainWithLand() || livePlayableNow())) {
-                landTrace("emptyPass BLOCK join playable " + phaseShort() + " " + turnLine()
-                        + " prompt=[" + prompt + "]");
-                return;
-            }
-            if (asksSomething(prompt)) return;
             if (emptyPassSent) return;
-            if (!gui.okEnabled) return;
-            if (kind == SeatPrompt.ATTACK) {
-                if (heCanDeclareAttack()) return;
-                emptyPassSent = true;
+            emptyPassSent = true;
+            SeatPrompt kind = seatPrompt(input);
+            if (kind == SeatPrompt.ATTACK || kind == SeatPrompt.BLOCK) {
                 clickOk = true;
-            } else if (kind == SeatPrompt.BLOCK) {
-                if (heCanDeclareBlock()) return;
-                emptyPassSent = true;
+            } else if (input instanceof InputPassPriority current) {
+                pass = current;
+            } else {
                 clickOk = true;
-            } else if (kind == SeatPrompt.PASS) {
-                emptyPassSent = true;
-                landTrace("emptyPass SEND " + phaseShort() + " " + turnLine()
-                        + " prompt=[" + prompt + "]");
-                if (input instanceof InputPassPriority current) {
-                    pass = current;
-                } else {
-                    clickOk = true;
-                }
             }
         }
         if (pass != null) {
@@ -4904,9 +5544,34 @@ public final class BattlefieldLive {
             } catch (RuntimeException ignored) {
                 return;
             }
+            hideLeftoverPassOnHerEmptyUpkeepOrDraw();
             return;
         }
         if (clickOk) submitSeatOk();
+        hideLeftoverPassOnHerEmptyUpkeepOrDraw();
+    }
+
+    /**
+     * After his empty NAP on her UP/DR auto-passes, updateButtons is not called
+     * again until she acts. Leftover OK/End Turn sat on screen for minutes
+     * (15:09:23.878 → 15:12:18.564). Hide that Pass. A real instant still shows.
+     */
+    private void hideLeftoverPassOnHerEmptyUpkeepOrDraw() {
+        if (gui == null || !otherHumanHasTheTurn()) return;
+        if (!thisSeatRedEmptyUpkeepOrDraw()) return;
+        if (heCanRespondNow()) return;
+        Input mine;
+        try {
+            mine = thisSeatLiveInput();
+        } catch (RuntimeException ignored) {
+            mine = null;
+        }
+        PassVerdict verdict = decidePass(mine);
+        if ("SEND".equals(verdict.decision) || mine == null || mine instanceof InputLockUI
+                || !thisSeatPassInput(mine)) {
+            gui.okEnabled = false;
+            gui.cancelEnabled = false;
+        }
     }
 
     /**
@@ -5339,6 +6004,31 @@ public final class BattlefieldLive {
     }
 
     /**
+     * This window's answering Input, even when humanInput() is still
+     * InputLockUI. 11:30:18 had InputPassPriority:0:Steve in others while
+     * humanInput was null; 11:31:09 froze on LockUI after she ended.
+     */
+    private Input thisSeatLiveInput() {
+        Input input;
+        try {
+            input = humanInput();
+        } catch (RuntimeException ignored) {
+            input = null;
+        }
+        if (input instanceof InputPassPriority || input instanceof InputAttack || input instanceof InputBlock) {
+            if (isThisSeat(inputOwner(input))) return input;
+        }
+        for (InputSnap snap : scanLiveInputs()) {
+            if (snap.owner == null || !isThisSeat(snap.owner)) continue;
+            if (snap.input instanceof InputPassPriority || snap.input instanceof InputAttack
+                    || snap.input instanceof InputBlock) {
+                return snap.input;
+            }
+        }
+        return input;
+    }
+
+    /**
      * A choice sheet or an X announce that is waiting on him.
      * Null while nobody is asked, and while a trigger resolves by itself.
      */
@@ -5741,6 +6431,162 @@ public final class BattlefieldLive {
         if (!play) return false;
         return lower.contains("do you want") || lower.contains("would you") || lower.contains("you may")
                 || lower.contains("?");
+    }
+
+    /** Hei Bai / Cascade-style "reveal until you hit X". Not a tutor search. */
+    static boolean flipUntilAsk(String message) {
+        if (message == null || message.isBlank()) return false;
+        String lower = message.toLowerCase(Locale.ROOT);
+        if (lower.contains("until you reveal") || lower.contains("until revealing")
+                || lower.contains("reveal cards from the top")
+                || lower.contains("reveals cards from their library until")
+                || lower.contains("reveal cards from your library until")) {
+            return true;
+        }
+        return lower.contains("look") && lower.contains("library")
+                && (lower.contains("card in") || lower.contains("cards in"));
+    }
+
+    private boolean flipUntilActive() {
+        try {
+            GameView view = gui == null ? null : gui.getGameView();
+            if (view == null || view.getStack() == null) return false;
+            for (StackItemView item : view.getStack()) {
+                if (item == null) continue;
+                String blob = String.valueOf(item).toLowerCase(Locale.ROOT);
+                if (blob.contains("until you reveal") || blob.contains("until revealing")
+                        || blob.contains("until reveal") || blob.contains("dig until")
+                        || (blob.contains("reveal") && blob.contains("until"))) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    private static boolean libraryLookReveal(String message, List<CardView> shown) {
+        if (shown == null || shown.isEmpty()) return false;
+        if (!flipUntilAsk(message)) return false;
+        for (CardView card : shown) {
+            if (card != null && card.getZone() == ZoneType.Library) return true;
+        }
+        return true;
+    }
+
+    private boolean flipUntilSheet(Choice pending) {
+        if (pending == null) return false;
+        if (pending.ordering || pending.placing || pending.amounting || pending.mayCast
+                || pending.mayReveal || pending.mayTake || pending.landEtb) {
+            return false;
+        }
+        return pending.revealOnly || flipUntilAsk(pending.message) || flipUntilActive();
+    }
+
+    private boolean flipUntilFoundAsk(String question) {
+        if (question == null || question.isBlank()) return false;
+        String lower = question.toLowerCase(Locale.ROOT);
+        boolean put = lower.contains("battlefield") || lower.contains("into play")
+                || lower.contains("into your hand") || lower.contains("graveyard")
+                || lower.contains("exile");
+        if (!put) return false;
+        if (!(lower.contains("do you want") || lower.contains("would you")
+                || lower.contains("put this card") || lower.contains("put card"))) {
+            return false;
+        }
+        return flipUntilHitPending || flipUntilActive();
+    }
+
+    private void noteFlipUntilFound(List<CardView> shown) {
+        flipUntilHitPending = true;
+        if (shown != null) lastReveal = List.copyOf(shown);
+        CardView hit = flipUntilHit(null);
+        String name = hit == null ? "the found card" : revealedName(hit);
+        if (name == null || name.isBlank() || name.equals("Card")) {
+            name = hit == null ? "the found card" : sheetName(hit);
+        }
+        searchAutoNote = "Found " + name + ". Take or Decline.";
+        searchAutoNoteUntil = System.currentTimeMillis() + 4000L;
+        landTrace("flipUntil skip-browse n=" + (shown == null ? 0 : shown.size()) + " hit=" + name);
+    }
+
+    /** DigUntil's confirm card is the host (Hei Bai). The hit is the last revealed card. */
+    private CardView flipUntilHit(CardView fallback) {
+        List<CardView> pile = lastReveal;
+        if (pile != null && !pile.isEmpty()) {
+            CardView last = pile.get(pile.size() - 1);
+            if (last != null) return last;
+        }
+        return fallback;
+    }
+
+    private static String flipUntilDest(String question) {
+        if (question == null) return "zone";
+        String lower = question.toLowerCase(Locale.ROOT);
+        if (lower.contains("battlefield") || lower.contains("into play")) return "battlefield";
+        if (lower.contains("hand")) return "hand";
+        if (lower.contains("exile")) return "exile";
+        if (lower.contains("graveyard")) return "graveyard";
+        return "zone";
+    }
+
+    /**
+     * One hit card. Take puts it where the oracle says. Decline leaves it.
+     * Not a library fan. Click the card or Take; Decline / Esc is no.
+     */
+    private boolean askFlipUntilFound(CardView host, String question, List<String> options) {
+        haltResolveAll();
+        if (stopping) return false;
+        CardView hit = flipUntilHit(host);
+        List<CardView> shown = new ArrayList<>();
+        if (hit != null) shown.add(hit);
+        String dest = flipUntilDest(question);
+        String name = hit == null ? "the found card" : revealedName(hit);
+        if (name == null || name.isBlank() || name.equals("Card")) {
+            name = hit == null ? "the found card" : sheetName(hit);
+        }
+        landTrace("confirm flip-until found Take/Decline hit=" + name + " dest=" + dest
+                + " " + cardLine(hit) + " " + turnLine());
+        if (shown.isEmpty()) {
+            List<String> choices = options == null || options.isEmpty() ? List.of("Yes", "No") : options;
+            List<String> picked = ask(question, 1, 1, choices, null);
+            flipUntilHitPending = false;
+            if (picked.isEmpty()) return false;
+            return choices.get(0).equals(picked.get(0));
+        }
+        Choice pending = new Choice();
+        pending.kind = Choice.Kind.CARDS;
+        pending.mayTake = true;
+        pending.message = question == null || question.isBlank()
+                ? "Take " + name + "?"
+                : question;
+        pending.min = 0;
+        pending.max = 1;
+        pending.allowCancel = true;
+        pending.holdForOk = false;
+        pending.hitIndex = 0;
+        pending.cards = shown;
+        pending.legal = new boolean[] { true };
+        pending.values = options == null || options.isEmpty() ? List.of("Yes", "No") : options;
+        choice = pending;
+        try {
+            pending.latch.await();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            flipUntilHitPending = false;
+            return false;
+        } finally {
+            choice = null;
+            flipUntilHitPending = false;
+        }
+        if (pending.cancelled || stopping) {
+            landTrace("flipUntil Decline hit=" + name + " dest=" + dest);
+            return false;
+        }
+        boolean take = !pending.picked.isEmpty();
+        landTrace("flipUntil " + (take ? "Take" : "Decline") + " hit=" + name + " dest=" + dest);
+        return take;
     }
 
     private boolean cascadeFamilyActive() {
@@ -6296,6 +7142,10 @@ public final class BattlefieldLive {
             if (mayCastAsk(message) || cascadeFamilyActive()) {
                 return;
             }
+            if (flipUntilAsk(message) || flipUntilActive() || libraryLookReveal(message, shown)) {
+                noteFlipUntilFound(shown);
+                return;
+            }
             pending.cards = shown;
             pending.legal = new boolean[shown.size()];
             java.util.Arrays.fill(pending.legal, true);
@@ -6333,6 +7183,14 @@ public final class BattlefieldLive {
             }
         }
         if (legal.isEmpty()) return List.of();
+        if (!discardAsk(message) && (flipUntilAsk(message) || flipUntilActive())) {
+            List<CardView> shownHits = new ArrayList<>();
+            for (T item : legal) {
+                if (item instanceof CardView card) shownHits.add(card);
+            }
+            noteFlipUntilFound(shownHits);
+            return List.of();
+        }
         if (!discardAsk(message) && !scryLikeAsk(message) && !destinationSplitAsk(message)
                 && !destinationLikePile(legal, message) && samePrintedName(legal)) {
             List<String> names = uniqueLegalNames(legal);
@@ -6934,6 +7792,8 @@ public final class BattlefieldLive {
         boolean mayCast;
         /** Herald's Horn look-at optional reveal. */
         boolean mayReveal;
+        /** DigUntil / Hei Bai found-card Take / Decline. */
+        boolean mayTake;
         /** Shockland Pay N Life / Enters Tapped. */
         boolean landEtb;
         /** Cultivate destination of already-taken cards. */
@@ -7314,8 +8174,7 @@ public final class BattlefieldLive {
         Input input = findGuiMulliganInput();
         if (input == null) return;
         if (!thisSeatOwnsMulligan(input)) {
-            landTrace("mulligan RECOVER skip-foreign " + mulliganKind(input)
-                    + " owner=" + mulliganOwnerLine(input) + " pick=" + seatName() + " " + turnLine());
+            pregameTrace("FOREIGN", "recover skip", new InputSnap(input, mulliganOwner(input)));
             return;
         }
         boolean london = input instanceof InputLondonMulligan;
@@ -7327,10 +8186,14 @@ public final class BattlefieldLive {
         gui.okLabel = wantOk;
         gui.cancelLabel = wantCancel;
         gui.okEnabled = london ? londonReady(input) : true;
-        gui.cancelEnabled = true;
-        landTrace("mulligan RECOVER " + wantOk + "/" + wantCancel + " kind=" + mulliganKind(input)
-                + " ditch=" + mulliganDitch(input) + " seat=" + seatLine(gui.human)
-                + " pick=" + seatName() + " " + turnLine());
+        // Auto is never the default fire. He clicks it. London Auto stays
+        // enabled only so the button exists — Host must not pressCancel.
+        gui.cancelEnabled = !london || londonReady(input) == false;
+        if (london && !gui.okEnabled) {
+            gui.cancelEnabled = true;
+        }
+        pregameTrace("SEND", "recover " + wantOk + "/" + wantCancel,
+                new InputSnap(input, mulliganOwner(input)));
     }
 
     /** This window's seat only. Walking every local controller stole Tiny's Keep. */
@@ -7348,8 +8211,44 @@ public final class BattlefieldLive {
     private boolean thisSeatOwnsMulligan(Input input) {
         if (input == null) return false;
         PlayerView owner = mulliganOwner(input);
-        if (owner == null) return true;
+        if (owner == null) {
+            // Null owner is UNPINNED. Do not claim Tiny's Keep / Auto.
+            return false;
+        }
         return isThisSeat(owner);
+    }
+
+    private boolean isPregameInput(Input input) {
+        if (input instanceof InputConfirmMulligan || input instanceof InputLondonMulligan) return true;
+        if (input instanceof InputConfirm) {
+            try {
+                GameView view = gui == null ? null : gui.getGameView();
+                return hostPregame() || (view != null && view.getPhase() == null);
+            } catch (RuntimeException ignored) {
+                return hostPregame();
+            }
+        }
+        return false;
+    }
+
+    private Input thisSeatPregameInput() {
+        for (InputSnap snap : scanLiveInputs()) {
+            if (snap.input != null && isPregameInput(snap.input)
+                    && snap.owner != null && isThisSeat(snap.owner)) {
+                return snap.input;
+            }
+        }
+        return null;
+    }
+
+    private InputSnap foreignPregameInput() {
+        for (InputSnap snap : scanLiveInputs()) {
+            if (snap.owner != null && !isThisSeat(snap.owner) && !playerIsComputer(snap.owner)
+                    && isPregameInput(snap.input)) {
+                return snap;
+            }
+        }
+        return null;
     }
 
     private static PlayerView mulliganOwner(Input input) {
@@ -7391,8 +8290,21 @@ public final class BattlefieldLive {
         }
     }
 
-    /** Tiny's Keep / London Auto is not this window's OK. */
+    /** Tiny's Keep / London Auto / Play-Draw is not this window's OK. */
     private boolean blockForeignMulligan(String via) {
+        InputSnap foreign = foreignPregameInput();
+        Input mine = thisSeatPregameInput();
+        if (mine != null && thisSeatOwnsMulligan(mine)) {
+            if (mulliganOwner(mine) == null) {
+                pregameTrace("UNPINNED", via, new InputSnap(mine, null));
+                return true;
+            }
+            return false;
+        }
+        if (foreign != null) {
+            pregameTrace("FOREIGN", via, foreign);
+            return true;
+        }
         Input input = findGuiMulliganInput();
         if (input == null) {
             try {
@@ -7401,11 +8313,62 @@ public final class BattlefieldLive {
                 input = null;
             }
         }
-        if (!(input instanceof InputConfirmMulligan || input instanceof InputLondonMulligan)) return false;
+        if (!isPregameInput(input)) return false;
         if (thisSeatOwnsMulligan(input)) return false;
-        landTrace(via + " BLOCK foreign mulligan kind=" + mulliganKind(input)
-                + " owner=" + mulliganOwnerLine(input) + " pick=" + seatName() + " " + turnLine());
+        pregameTrace("FOREIGN", via, new InputSnap(input, mulliganOwner(input)));
         return true;
+    }
+
+    private void pregameTrace(String decision, String why, InputSnap snap) {
+        Input input = snap == null ? null : snap.input;
+        PlayerView owner = snap == null ? null : snap.owner;
+        if (owner == null) owner = mulliganOwner(input);
+        landTrace("pregame TRACE seat=" + seatName()
+                + " inputClass=" + (input == null ? "null" : input.getClass().getSimpleName())
+                + " inputSeat=" + seatLine(owner)
+                + " paintedTurn=" + seatLine(engineTurnPlayer())
+                + " decision=" + decision
+                + " why=" + why
+                + " mulliganCount=" + seatMulliganCount(owner)
+                + " handSize=" + seatHandSize(owner)
+                + " others=[" + otherInputsLine() + "]"
+                + " " + turnLine());
+    }
+
+    private int seatHandSize(PlayerView seat) {
+        if (seat == null) return -1;
+        try {
+            if (seat.getHand() != null) return seat.getHand().size();
+        } catch (RuntimeException ignored) {
+        }
+        Player player = enginePlayer(seat);
+        if (player == null) return -1;
+        try {
+            return player.getZone(ZoneType.Hand).size();
+        } catch (RuntimeException ignored) {
+            return -1;
+        }
+    }
+
+    private int seatMulliganCount(PlayerView seat) {
+        Player player = enginePlayer(seat);
+        if (player == null) return -1;
+        try {
+            return player.getStats().getMulliganCount();
+        } catch (RuntimeException ignored) {
+            return -1;
+        }
+    }
+
+    private Player enginePlayer(PlayerView seat) {
+        if (seat == null || match == null || match.getGame() == null) return null;
+        try {
+            for (Player player : match.getGame().getPlayers()) {
+                if (player != null && player.getId() == seat.getId()) return player;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return null;
     }
 
     private void noteMulliganSend(String verb) {
@@ -7414,9 +8377,14 @@ public final class BattlefieldLive {
         if ("Auto".equals(verb) && input instanceof InputLondonMulligan && ditch == 0) {
             ditch = -1;
         }
+        PlayerView owner = mulliganOwner(input);
+        if (owner == null && gui != null) owner = gui.human;
         landTrace("mulligan SEND " + verb + " kind=" + mulliganKind(input)
                 + " ditch=" + ditch + " seat=" + seatLine(gui == null ? null : gui.human)
-                + " pick=" + seatName() + " pregame=" + pregameChoice() + " " + turnLine());
+                + " pick=" + seatName() + " pregame=" + pregameChoice()
+                + " mulliganCount=" + seatMulliganCount(owner)
+                + " handSize=" + seatHandSize(owner)
+                + " " + turnLine());
     }
 
     private static Input mulliganInputOf(IGameController controller) {
@@ -7492,6 +8460,7 @@ public final class BattlefieldLive {
             GameView view = gui == null ? null : gui.getGameView();
             if (view == null) return "no-view";
             return "turn=" + seatLine(view.getPlayerTurn())
+                    + " paintedTurn=" + seatLine(engineTurnPlayer())
                     + " phase=" + view.getPhase()
                     + " human=" + seatLine(gui.human)
                     + " seatId=" + gui.seatId
@@ -7501,8 +8470,29 @@ public final class BattlefieldLive {
         }
     }
 
+    private String currentInputLine() {
+        try {
+            return inputOwnerLine(humanInput());
+        } catch (RuntimeException ignored) {
+            return "input=?";
+        }
+    }
+
+    private String inputOwnerLine(Input input) {
+        if (input == null) return "input=null";
+        try {
+            return "input=" + input.getClass().getSimpleName() + ":" + seatLine(input.getOwner());
+        } catch (RuntimeException ignored) {
+            return "input=" + input.getClass().getSimpleName();
+        }
+    }
+
     /** Desktop + isolated user dir. Steve can open LAND-TRACE.txt after a match. */
     private void landTrace(String line) {
+        landTraceStatic(line);
+    }
+
+    private static void landTraceStatic(String line) {
         String row = java.time.LocalTime.now() + " " + line;
         System.out.println("[LAND-TRACE] " + row);
         for (Path path : landTraceFiles()) {
@@ -7846,6 +8836,8 @@ public final class BattlefieldLive {
         boolean mayCast;
         /** Look-at-top optional reveal: take the card or leave it. */
         boolean mayReveal;
+        /** DigUntil / Hei Bai: put the hit where oracle says, or decline. */
+        boolean mayTake;
         /** Shockland ETB: Pay N Life or Enters Tapped. */
         boolean landEtb;
         /** Label on the pay-life action. "Pay 2 Life" for a shock. */
@@ -8422,6 +9414,27 @@ public final class BattlefieldLive {
         }
 
         @Override
+        public void setOriginalGameController(PlayerView player, IGameController gameController) {
+            if (player != null && seatId != Integer.MIN_VALUE && !ownsSeat(player)) {
+                landTrace("setOriginalGameController DROP foreign " + seatLine(player)
+                        + " pick=" + seatName() + " " + turnLine());
+                return;
+            }
+            super.setOriginalGameController(player, gameController);
+        }
+
+        @Override
+        public void setGameController(PlayerView player, IGameController gameController) {
+            if (player != null && seatId != Integer.MIN_VALUE && !ownsSeat(player)
+                    && gameController != null) {
+                landTrace("setGameController DROP foreign " + seatLine(player)
+                        + " pick=" + seatName() + " " + turnLine());
+                return;
+            }
+            super.setGameController(player, gameController);
+        }
+
+        @Override
         public void setGameView(GameView next) {
             boolean resync = isResyncPending();
             if (resync) noteResyncCompleted();
@@ -8469,7 +9482,7 @@ public final class BattlefieldLive {
 
         /** Copies a pre-hand button prompt onto the lobby card. The paint thread only reads that card. */
         private void publishLobbyPrompt() {
-            if (retired() || stopping || ready()) return;
+            if (retired() || stopping || ready() || gameInProgress(getGameView())) return;
             if (getGameView() == null) return;
             if (!okEnabled && !cancelEnabled) return;
             String line = prompt == null ? "" : prompt.replace('\r', ' ').replace('\n', ' ').replaceAll(" +", " ").trim();
@@ -8577,6 +9590,7 @@ public final class BattlefieldLive {
             notePromptAfterResync();
             considerStackPass();
             considerEmptyPass();
+            hideLeftoverPassOnHerEmptyUpkeepOrDraw();
         }
 
         @Override
@@ -8587,19 +9601,29 @@ public final class BattlefieldLive {
                 landTrace("updateButtons DROP owner=" + seatLine(owner) + " " + label1 + "/" + label2
                         + (pregameSeatButtons(label1, label2) ? " other-keep" : "")
                         + " pick=" + seatName());
+                if (pregameSeatButtons(label1, label2)) {
+                    pregameTrace("FOREIGN", "updateButtons " + label1 + "/" + label2,
+                            new InputSnap(null, owner));
+                }
                 return;
             }
             if (human == null && owner != null && ownsSeat(owner)) human = owner;
             landTrace("updateButtons keep owner=" + seatLine(owner) + " " + label1 + "/" + label2
                     + " on=" + enable1 + "/" + enable2 + " " + turnLine());
-            if (otherHumanHasTheTurn() && enable1 && passLikeLabel(label1)) {
-                if (mayAnswerOtherHumanPriority()) {
-                    landTrace("updateButtons OFFER otherHuman NAP " + phaseShort() + " "
-                            + label1 + "/" + label2 + " " + turnLine());
-                } else if (otherHumanProtectMain()) {
-                    landTrace("updateButtons HIDE otherHuman Pass " + phaseShort() + " "
-                            + label1 + "/" + label2 + " " + turnLine());
+            if (pregameSeatButtons(label1, label2)) {
+                pregameTrace("SEND", "updateButtons " + label1 + "/" + label2,
+                        new InputSnap(null, owner));
+            }
+            clearExpiredEndTurnYield();
+            if (enable1 && passLikeLabel(label1)) {
+                Input input;
+                try {
+                    input = humanInput();
+                } catch (RuntimeException ignored) {
+                    input = null;
                 }
+                PassVerdict verdict = decidePass(input);
+                passTrace(verdict.decision, "updateButtons " + label1 + "/" + label2 + " " + verdict.why, input);
             }
             okLabel = label1 == null ? "OK" : label1;
             cancelLabel = label2 == null ? "Cancel" : label2;
@@ -8610,6 +9634,7 @@ public final class BattlefieldLive {
             notePromptAfterResync();
             considerStackPass();
             considerEmptyPass();
+            hideLeftoverPassOnHerEmptyUpkeepOrDraw();
         }
 
         @Override
@@ -8618,6 +9643,7 @@ public final class BattlefieldLive {
             if (retired() || pregameChoice()) return;
             considerStackPass();
             considerEmptyPass();
+            hideLeftoverPassOnHerEmptyUpkeepOrDraw();
         }
 
         @Override
@@ -8985,6 +10011,12 @@ public final class BattlefieldLive {
             if (retired()) return defaultIsYes;
             landTrace("confirm q=[" + question + "] " + cardLine(c) + " " + turnLine()
                     + " foreign=" + foreignLandPlay(c, question) + " shock=" + shockPayAsk(question));
+            if (mulliganPromptText(question) || (pregameChoice() && mulliganPromptText(question))) {
+                if (foreignPregameInput() != null && thisSeatPregameInput() == null) {
+                    pregameTrace("FOREIGN", "confirm " + question, foreignPregameInput());
+                    return true;
+                }
+            }
             if (foreignLandPlay(c, question)) return true;
             if (c != null && landCard(c) && knownForeignCard(c) && !shockPayAsk(question)) {
                 landTrace("confirm AUTO foreign land play (no UI)");
@@ -9004,6 +10036,9 @@ public final class BattlefieldLive {
             if (placementChoice(question, choices)) {
                 return askScryConfirm(c, question, choices, defaultIsYes);
             }
+            if (flipUntilFoundAsk(question)) {
+                return askFlipUntilFound(c, question, choices);
+            }
             if (mayCastAsk(question)) {
                 return askMayCast(c, question, choices, defaultIsYes);
             }
@@ -9014,7 +10049,13 @@ public final class BattlefieldLive {
                 return askLandEtb(c, question);
             }
             List<String> picked = ask(question, 1, 1, choices, null);
-            if (picked.isEmpty()) return defaultIsYes;
+            if (picked.isEmpty()) {
+                if (mulliganPromptText(question) || pregameChoice()) {
+                    landTrace("confirm BLOCK pregame empty — KEEP not default-yes");
+                    return true;
+                }
+                return defaultIsYes;
+            }
             return choices.get(0).equals(picked.get(0));
         }
 
@@ -9156,15 +10197,23 @@ public final class BattlefieldLive {
         @Override
         public boolean isUiSetToSkipPhase(PlayerView playerTurn, PhaseType phase) {
             if (retired()) return true;
-            if (phase == null) return true;
-            int step = enemyStripIndex(phase);
-            if (step < 0) return true;
+            if (phase == null) return false;
             boolean yours = playerTurn != null && isThisSeat(playerTurn);
-            // Host enemy / Ash red is computer only. Tiny is a human seat.
-            if (!yours && !enemyStripAppliesTo(playerTurn)) return false;
-            // Green holds. Red yields, after a short dwell so the gold outline is visible.
-            if (!phaseYields(yours, step)) return false;
-            landTrace("skipPhase YES " + phase + " yours=" + yours + " turn=" + seatLine(playerTurn) + " " + turnLine());
+            // This window's Input must be created. skipPhase YES yours=true
+            // ate Steve's UPKEEP Input after Tiny ended (11:31:09 LockUI freeze).
+            if (yours) {
+                String skipKey = phase + "|yours|" + seatLine(playerTurn);
+                if (!skipKey.equals(skipPhaseLatch)) {
+                    skipPhaseLatch = skipKey;
+                    landTrace("skipPhase NO " + phase + " yours=true turn=" + seatLine(playerTurn) + " " + turnLine());
+                }
+                return false;
+            }
+            int step = enemyStripIndex(phase);
+            if (step < 0) return false;
+            if (!enemyStripAppliesTo(playerTurn)) return false;
+            if (!phaseYields(false, step)) return false;
+            landTrace("skipPhase YES " + phase + " yours=false turn=" + seatLine(playerTurn) + " " + turnLine());
             dwellStep(playerTurn, phase);
             return true;
         }
@@ -9222,9 +10271,17 @@ public final class BattlefieldLive {
         @Override public void showBazaar() { }
         @Override public IGuiGame getNewGuiGame() {
             IGuiGame ready = netGui;
-            if (ready == null) return null;
+            if (ready == null) {
+                landTraceStatic("getNewGuiGame null (Join or no host window)");
+                return null;
+            }
+            if (hostLocalGuiIssued) {
+                landTraceStatic("getNewGuiGame REFUSE second issue — Tiny must use RemoteClientGuiGame");
+                return null;
+            }
+            hostLocalGuiIssued = true;
             ready.setNetGame();
-            System.out.println("[LAND-TRACE] getNewGuiGame -> " + ready.getClass().getName());
+            landTraceStatic("getNewGuiGame host-local-once " + ready.getClass().getName());
             return ready;
         }
         @Override public HostedMatch hostMatch() { return new HostedMatch(); }

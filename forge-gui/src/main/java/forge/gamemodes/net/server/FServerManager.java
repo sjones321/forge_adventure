@@ -632,6 +632,9 @@ public final class FServerManager implements IHasForgeLog, HostingServer.Server 
         final LobbySlotType type = slot.getType();
         if (type == LobbySlotType.LOCAL) {
             final IGuiGame gui = GuiBase.getInterface().getNewGuiGame();
+            if (gui == null) {
+                return null;
+            }
             gui.setNetGame();
             return gui;
         } else if (type == LobbySlotType.REMOTE) {

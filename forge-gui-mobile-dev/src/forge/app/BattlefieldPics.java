@@ -73,7 +73,19 @@ final class BattlefieldPics {
             CardPool pool = section.getValue();
             if (pool == null) continue;
             for (Map.Entry<PaperCard, Integer> row : pool) {
-                if (row.getKey() != null) names.add(row.getKey().getName());
+                PaperCard paper = row.getKey();
+                if (paper == null) continue;
+                names.add(paper.getName());
+                // MDFC / transform / pathway backs are separate picture files.
+                try {
+                    if (paper.hasBackFace() && paper.getOtherFace() != null
+                            && paper.getOtherFace().getName() != null
+                            && !paper.getOtherFace().getName().isBlank()) {
+                        names.add(paper.getOtherFace().getName());
+                    }
+                } catch (RuntimeException ignored) {
+                    /* printed name fetch still runs for the front */
+                }
             }
         }
         want(names);
@@ -340,37 +352,13 @@ final class BattlefieldPics {
                 arrivedName(name);
                 return;
             }
-            String url = "https://api.scryfall.com/cards/named?exact="
-                    + URLEncoder.encode(name, StandardCharsets.UTF_8)
-                    + "&format=image&version=normal";
-            ScryfallRateLimiter.acquire(url);
-            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("Accept", "*/*");
-            conn.setRequestProperty("User-Agent", BuildInfo.getUserAgent());
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(30000);
-            int code = conn.getResponseCode();
-            if (code != HttpURLConnection.HTTP_OK) {
-                ScryfallRateLimiter.noteIfRateLimited(code, url, conn.getHeaderField("Retry-After"));
-                conn.disconnect();
+            // Named ?format=image always redirects to the front face — even when
+            // the lookup was the back name of an MDFC. Resolve the matching face URI.
+            String imageUrl = scryfallFaceImage(name);
+            if (imageUrl == null || !saveUrl(imageUrl, dest)) {
                 failed.add(key);
                 return;
             }
-            Files.createDirectories(dest.getParent());
-            Path tmp = dest.resolveSibling(dest.getFileName().toString() + ".tmp");
-            try (InputStream in = conn.getInputStream(); OutputStream out = Files.newOutputStream(tmp)) {
-                in.transferTo(out);
-            } finally {
-                conn.disconnect();
-            }
-            if (Files.size(tmp) < 1000) {
-                Files.deleteIfExists(tmp);
-                failed.add(key);
-                return;
-            }
-            Files.deleteIfExists(dest);
-            Files.move(tmp, dest);
             got.incrementAndGet();
             arrivedName(name);
         } catch (Exception failedDownload) {
@@ -380,6 +368,41 @@ final class BattlefieldPics {
             pending.decrementAndGet();
             post(BattlefieldPics::say);
         }
+    }
+
+    /**
+     * Front or back art for the printed name. Dual-faced Scryfall cards keep
+     * image_uris on each face; the card-level ?format=image link is front-only.
+     */
+    private static String scryfallFaceImage(String name) throws Exception {
+        String url = "https://api.scryfall.com/cards/named?exact="
+                + URLEncoder.encode(name, StandardCharsets.UTF_8);
+        String body = readText(url);
+        if (body == null || body.isBlank()) return null;
+        JsonObject root;
+        try {
+            root = JsonParser.parseString(body).getAsJsonObject();
+        } catch (RuntimeException badJson) {
+            return null;
+        }
+        String want = fold(name);
+        if (root.has("card_faces") && root.get("card_faces").isJsonArray()) {
+            JsonArray faces = root.getAsJsonArray("card_faces");
+            String frontUri = null;
+            for (int i = 0; i < faces.size(); i++) {
+                JsonElement el = faces.get(i);
+                if (el == null || !el.isJsonObject()) continue;
+                JsonObject face = el.getAsJsonObject();
+                String faceName = face.has("name") && face.get("name").isJsonPrimitive()
+                        ? face.get("name").getAsString() : "";
+                String uri = uriFrom(face);
+                if (uri == null) continue;
+                if (i == 0) frontUri = uri;
+                if (fold(faceName).equals(want)) return uri;
+            }
+            if (frontUri != null) return frontUri;
+        }
+        return uriFrom(root);
     }
 
     private static Path destFor(String name) {

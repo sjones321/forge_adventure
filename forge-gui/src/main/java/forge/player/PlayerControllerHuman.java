@@ -3913,8 +3913,15 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
     @Override
     public void reorderHand(final CardView card, final int index) {
+        final Card c = getCard(card);
+        if (c == null) {
+            System.out.println("[LAND-TRACE] reorderHand SKIP null view="
+                    + (card == null ? "null" : card.getId())
+                    + " controller=" + (card == null ? "?" : card.getController()));
+            return;
+        }
         final PlayerZone hand = player.getZone(ZoneType.Hand);
-        hand.reorder(getCard(card), index);
+        hand.reorder(c, index);
         player.updateZoneForView(hand);
     }
 

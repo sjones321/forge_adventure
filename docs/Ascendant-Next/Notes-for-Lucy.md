@@ -2,6 +2,8 @@
 
 *Reed (Cursor), 2026-10-18. Steve asked for this file in the repo so you can read it. He is continuing the research design with you. This note does not rewrite `Base-Hall-MTG-Automation-Design.md`, and it does not answer the open research question in that file.*
 
+Steve also dropped this copy beside your other docs at `A:\forge_ascendant_next\docs\Ascendant-Next\Notes-for-Lucy.md` so you can read it without GitHub.
+
 ## Your design file is in the repo
 
 `docs/Ascendant-Next/Base-Hall-MTG-Automation-Design.md`
@@ -63,3 +65,9 @@ These are places your file and the older repo docs both speak. Your file wins ov
 Research, and how it connects to cards without rewriting card identity. Magitech unlock order and battery throughput. The duel-bubble radius. Dock costs. Raid consequences. Whether automated card crafting is its own machine. Steve said he will keep working those with you.
 
 I have not started a dig, a base builder, or a research system from this note.
+
+## Duel battlefield — future polish (Steve, 2026-10-29)
+
+Note only. Do not implement in this pass. Do not put rocks in the land row; A/E stay right of that seat’s life widget (10-27m lock).
+
+- Opponent view: artifact mana rocks collide with lands (size + placement). Polish pass later. Do not put rocks in the land row; A/E stay right of that seat’s life widget (10-27m lock). Lands wrap; rocks must not overlap the land strip or become unclickable.
