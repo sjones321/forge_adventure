@@ -44,7 +44,10 @@ final class GameServerHandler extends GameProtocolHandler<IGameController> imple
             if (client != null) {
                 IGuiGame gui = server.getGui(client.getIndex());
                 if (gui instanceof RemoteClientGuiGame netGui) {
-                    netLog.debug("[DeltaSync] Resync requested by client {}, deferring to game thread", client.getIndex());
+                    // setResyncPending schedules an immediate full-state serve on a
+                    // game-pool thread so we do not deadlock while the match thread
+                    // is blocked in sendAndWait for this client.
+                    netLog.warn("[DeltaSync] Resync requested by client {} — serving full state", client.getIndex());
                     netGui.setResyncPending();
                 } else {
                     netLog.warn("[DeltaSync] GUI is not RemoteClientGuiGame, cannot resync client {}", client.getIndex());

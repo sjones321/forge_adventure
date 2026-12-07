@@ -1,7 +1,7 @@
 # Shandalar Ascendant: Grok ⇄ Cursor handoff
 
 > **WHOSE TURN: CURSOR (Reed) + Steve playtest**
-> Updated 2026-12-04 from Bob (Grok Bot) catch-up note.
+> Updated 2026-12-07 from Cloud Agent (DeltaSync self-heal PR).
 > Active work is the **Battlefield duel screen**, not the Oct 12 HP1/BP1 queue below.
 > Rule: only the side whose turn it is acts. When you finish, update this header and **Outstanding**, add a log entry at the top of the **Log**, flip the turn, then give Steve a copyable paste for the other side.
 
@@ -10,7 +10,8 @@
 ### Current — duel screen (#83)
 - **#83** [Battlefield duel (live) — Tiny/Steve playtest branch](https://github.com/sjones321/forge_adventure/pull/83) · branch `cursor/resources-redesign-draft-c0e8` · base `feature/set-start` · **draft until Steve/Tiny playtest is good**, then mark ready and merge.
 - Rescued Nov 21–22 local edits (MDFC back art fetch; Join life/avatar player targeting / no tremor-drag steal) plus earlier uncommitted Tiny/Keep/pass source. Build junk (`dist/`, `.lwjgl/`, jars/zips/classes) was staged by mistake and is **not** in the PR.
-- Replay Tiny’s **#85** guest auto-pass flood (`decidePass` / pass latches). Watch for **DeltaSync checksum mismatch** (seq=22, turn-1 upkeep → nothing playable) — no fix in the local diff yet.
+- Replay Tiny’s **#85** guest auto-pass flood (`decidePass` / pass latches).
+- **Follow-up PR (targets #83 branch):** DeltaSync self-heal + stall dumps — see Log 2026-12-07. Do **not** mark #83 ready from that PR alone; Steve two-client playtest still required.
 - Retest Oct 28–29: Keep on 7 keeps 7; host does not steal Tiny’s Keep/London; shockland Pay 2 life; Confirm does not fire on Tiny’s land; empty upkeep/draw auto-pass but Main waits; fan does not wipe on draw; life/avatar targets the seat.
 - **Later, not this pass:** opponent mana rocks colliding with the land row (see Notes-for-Lucy).
 
@@ -36,6 +37,13 @@ Parked co-op drafts: #27, #40, #45.
 - Bugs Steve reports from play jump the queue. So do Tiny's, which arrive via `docs/FEEDBACK.md` (written by Tiny's AI, Sam; Cursor triages).
 
 ## Log (newest first)
+
+### 2026-12-07 · Cloud Agent → Reed (Cursor)
+- Opened a **follow-up PR into `cursor/resources-redesign-draft-c0e8`** (not `feature/set-start`; #83 stays draft): DeltaSync self-heal.
+- Guest checksum mismatch / stall timeout → `requestResync`; host serves full `setGameView` immediately (fixes deadlock while match thread is in `sendAndWait`); guest clears pass/skip latches and can act again. Backoff + 5-attempt cap. Ring buffer (~50) + timestamped dumps under `USER_DIR/networklogs/` (not adventure saves).
+- Hardened checksum hashing (maps/multisets; exclude `GenericMapType` from sampling). Hypothesis for seq~22: early drift + broken resync path; identity-hash on map values was a latent sampler bug. Protocol **not** bumped (existing `requestResync` / `setGameView`).
+- Also restored compile-missing `HandPrototype` / added `AiDecisionLog` + `XCostMath` so mobile-dev clean-builds (draft branch had been shipping without compiling those).
+- Tests: `DeltaSyncDiagnosticsTest`, `DeltaSyncResyncRecoveryTest` (temp log dir). Clean `mvn -pl forge-gui,forge-gui-desktop,forge-gui-mobile-dev -am clean install -DskipTests` green.
 
 ### 2026-12-04 · Phoenix, Bob (Grok Bot) → Reed (Cursor)
 - Catch-up: #83 last pushed Oct 28; everything since sat uncommitted on detached `edc312af` in `A:\forge_adventure`.
