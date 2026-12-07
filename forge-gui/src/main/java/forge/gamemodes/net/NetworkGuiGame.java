@@ -39,15 +39,54 @@ public abstract class NetworkGuiGame extends AbstractGuiGame implements IHasForg
      */
     private volatile boolean clientResyncPending;
 
+    private final DeltaSyncDiagnostics diagnostics = new DeltaSyncDiagnostics("guest");
+
     /** Checksum recovery is in flight. Do not auto-pass on a stale playable set. */
     public boolean isResyncPending() {
         return clientResyncPending;
+    }
+
+    /** Guest-side stall/desync diagnostics (ring buffer + dump files). */
+    public DeltaSyncDiagnostics getDeltaSyncDiagnostics() {
+        return diagnostics;
     }
 
     @Override
     public void setGameView(final GameView gameView) {
         super.setGameView(gameView);
         clientResyncPending = false;
+        diagnostics.recordSetGameView(-1L, gameView, "full-state");
+    }
+
+    /**
+     * Guest watchdog: if nothing has progressed for {@link DeltaSyncDiagnostics#STALL_TIMEOUT_MS}
+     * while this seat believes it is waiting on the host (or stuck after a desync),
+     * dump diagnostics and request a full-state resync.
+     * <p>Host {@code MatchGui} also extends this class, but its local controller is
+     * not a {@link NetGameController}. Gate on that so a normal wait on the other
+     * human never flips {@code clientResyncPending} on the host.
+     */
+    public void checkForStallAndMaybeResync(boolean localSeatWaitingOrShouldAct) {
+        if (!localSeatWaitingOrShouldAct || getGameView() == null) {
+            return;
+        }
+        final IGameController controller = getGameController();
+        if (!(controller instanceof NetGameController)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!diagnostics.isStalled(now)) {
+            return;
+        }
+        // tryBeginResyncRequest rate-limits dumps + requests together (backoff + cap).
+        if (!diagnostics.tryBeginResyncRequest("stall-timeout")) {
+            return;
+        }
+        diagnostics.recordStall(getGameView(), "no-progress-while-waiting");
+        diagnostics.dump("stall", null, null, "no progress for " + DeltaSyncDiagnostics.STALL_TIMEOUT_MS + "ms");
+        clientResyncPending = true;
+        netLog.warn("[DeltaSync] Requesting full state resync from server (stall-timeout)");
+        controller.requestResync();
     }
 
     @Override
@@ -69,6 +108,8 @@ public abstract class NetworkGuiGame extends AbstractGuiGame implements IHasForg
         String phaseName = getGameView().getPhase() != null ? getGameView().getPhase().name() : "?";
         netLog.info("[DeltaSync] === START applyDelta seq={} (Turn {}, {}, Active={}) ===",
                 packet.getSequenceNumber(), getGameView().getTurn(), phaseName, activePlayerName);
+        diagnostics.recordDelta(packet.getSequenceNumber(),
+                packet.hasChecksum() ? packet.getChecksum() : null, getGameView(), null);
 
         boolean hasEvents = packet.hasEvents();
         if (hasEvents) {
@@ -203,6 +244,8 @@ public abstract class NetworkGuiGame extends AbstractGuiGame implements IHasForg
             if (serverChecksum != clientChecksum) {
                 netLog.error("[DeltaSync] CHECKSUM MISMATCH! Server={}, Client={} at seq={}",
                         serverChecksum, clientChecksum, packet.getSequenceNumber());
+                diagnostics.recordChecksumMismatch(packet.getSequenceNumber(), serverChecksum, clientChecksum,
+                        getGameView());
                 if (packet.getChecksumProperties() != null) {
                     List<String> clientDivLog = new ArrayList<>();
                     NetworkChecksumUtil.computeSampledChecksum(getGameView(),
@@ -210,8 +253,11 @@ public abstract class NetworkGuiGame extends AbstractGuiGame implements IHasForg
                     netLog.error("[DeltaSync] Client checksum detail: {}", clientDivLog);
                 }
                 logChecksumDetails(getGameView(), packet);
-                requestFullStateResync();
+                diagnostics.dump("checksum-mismatch", serverChecksum, clientChecksum,
+                        "seq=" + packet.getSequenceNumber());
+                requestFullStateResync("checksum-mismatch-seq-" + packet.getSequenceNumber());
             } else {
+                diagnostics.recordChecksumOk(packet.getSequenceNumber(), serverChecksum, getGameView());
                 netLog.info("[DeltaSync] Checksum OK (seq={}, checksum={})",
                         packet.getSequenceNumber(), serverChecksum);
             }
@@ -592,14 +638,26 @@ public abstract class NetworkGuiGame extends AbstractGuiGame implements IHasForg
         }
     }
 
-    private void requestFullStateResync() {
+    /** Test hook: behave as if a checksum mismatch (or stall) demanded a full snapshot. */
+    public void forceChecksumMismatchResyncForTest(String reason) {
+        requestFullStateResync(reason == null ? "test-forced-mismatch" : reason);
+    }
+
+    private void requestFullStateResync(String reason) {
+        if (!diagnostics.tryBeginResyncRequest(reason)) {
+            netLog.warn("[DeltaSync] Skipping resync request ({}) — backoff or cap", reason);
+            // Still block auto-pass on a known-bad view until a snapshot lands.
+            clientResyncPending = true;
+            return;
+        }
         clientResyncPending = true;
         IGameController controller = getGameController();
         if (controller != null) {
-            netLog.warn("[DeltaSync] Requesting full state resync from server");
+            netLog.warn("[DeltaSync] Requesting full state resync from server ({})", reason);
             controller.requestResync();
         } else {
-            netLog.error("[DeltaSync] Cannot request resync: No game controller available");
+            netLog.error("[DeltaSync] Cannot request resync: No game controller available ({})", reason);
+            diagnostics.setResyncInFlight(false);
         }
     }
 

@@ -96,8 +96,6 @@ import org.jupnp.UpnpServiceConfiguration;
 
 import java.io.File;
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.Path;
@@ -1767,6 +1765,17 @@ public final class BattlefieldLive {
         if (!pregameChoice()) {
             considerStackPass();
             considerEmptyPass();
+            // Waiting on the peer with no sync progress — request a heal (do not
+            // fire while this seat is simply thinking through a live prompt).
+            if (gui != null && matchRunning() && !resyncBlocksAutoPass()) {
+                boolean waitingOnPeer = otherHumanHasTheTurn() && !heCanRespondNow() && !livePlayableNow();
+                if (waitingOnPeer) {
+                    try {
+                        gui.checkForStallAndMaybeResync(true);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
         }
         gui.assignPlayers();
         noteHandIdChange();
@@ -5503,7 +5512,16 @@ public final class BattlefieldLive {
             return;
         }
         seedRemoteNapSkip();
-        if (resyncBlocksAutoPass()) return;
+        if (resyncBlocksAutoPass()) {
+            // Waiting on a full-state snapshot — if the host never answers, self-heal.
+            if (gui != null) {
+                try {
+                    gui.checkForStallAndMaybeResync(true);
+                } catch (RuntimeException ignored) {
+                }
+            }
+            return;
+        }
         clearExpiredEndTurnYield();
         if (landPlayBusy()) return;
         InputPassPriority pass = null;
@@ -5615,20 +5633,39 @@ public final class BattlefieldLive {
                 + inputId + "|" + prompt + "|" + mayPlay;
     }
 
-    /** Full state arrived. Do not auto-pass until the next real prompt refresh. */
+    /**
+     * Full state arrived after a checksum/stall resync. Clear every pass/skip latch so
+     * a stale "nothing playable" decision cannot keep auto-passing or blocking the seat.
+     * If OK/Cancel is already live, allow action immediately; otherwise wait for the
+     * next prompt refresh (host may still be blocked on the prior sendAndWait).
+     */
     private void noteResyncCompleted() {
-        resyncAwaitPrompt = true;
-        synchronized (stackPassLock) {
-            emptyPassLatch = "";
-            emptyPassSent = false;
-            stackPassForId = Integer.MIN_VALUE;
-            stackPassStep = 0;
-            stackVisibleAt = 0L;
+        resetEmptyPassLatch();
+        skipPhaseLatch = "";
+        otherMainHoldKey = "";
+        otherMainHeld = false;
+        clearedEndTurnOnOtherTurn = false;
+        clearedEndTurnOnHerBlockers = false;
+        boolean promptLive = gui != null && (gui.okEnabled || gui.cancelEnabled
+                || (gui.prompt != null && !gui.prompt.isEmpty()));
+        resyncAwaitPrompt = !promptLive;
+        if (gui != null) {
+            try {
+                gui.getDeltaSyncDiagnostics().notePrompt(gui.prompt);
+                gui.getDeltaSyncDiagnostics().noteResyncRecovered();
+            } catch (RuntimeException ignored) {
+            }
         }
     }
 
     private void notePromptAfterResync() {
         resyncAwaitPrompt = false;
+        if (gui != null) {
+            try {
+                gui.getDeltaSyncDiagnostics().notePrompt(gui.prompt);
+            } catch (RuntimeException ignored) {
+            }
+        }
     }
 
     /** Instants, flash, a playable ghost, or an activated ability Forge already marked. */
