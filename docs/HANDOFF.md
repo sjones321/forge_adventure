@@ -11,7 +11,7 @@
 - **#83** [Battlefield duel (live) — Tiny/Steve playtest branch](https://github.com/sjones321/forge_adventure/pull/83) · branch `cursor/resources-redesign-draft-c0e8` · base `feature/set-start` · **draft until Steve/Tiny playtest is good**, then mark ready and merge.
 - Rescued Nov 21–22 local edits (MDFC back art fetch; Join life/avatar player targeting / no tremor-drag steal) plus earlier uncommitted Tiny/Keep/pass source. Build junk (`dist/`, `.lwjgl/`, jars/zips/classes) was staged by mistake and is **not** in the PR.
 - Replay Tiny’s **#85** guest auto-pass flood (`decidePass` / pass latches).
-- **Follow-up PR (targets #83 branch):** DeltaSync self-heal + stall dumps — see Log 2026-12-07. Do **not** mark #83 ready from that PR alone; Steve two-client playtest still required.
+- **#86 merged into #83** (DeltaSync self-heal). Playtest with release `battlefield-2026-12-07a`. Do **not** mark #83 ready until Steve/Tiny two-client playtest is good.
 - Retest Oct 28–29: Keep on 7 keeps 7; host does not steal Tiny’s Keep/London; shockland Pay 2 life; Confirm does not fire on Tiny’s land; empty upkeep/draw auto-pass but Main waits; fan does not wipe on draw; life/avatar targets the seat.
 - **Later, not this pass:** opponent mana rocks colliding with the land row (see Notes-for-Lucy).
 
@@ -37,6 +37,11 @@ Parked co-op drafts: #27, #40, #45.
 - Bugs Steve reports from play jump the queue. So do Tiny's, which arrive via `docs/FEEDBACK.md` (written by Tiny's AI, Sam; Cursor triages).
 
 ## Log (newest first)
+
+### 2026-12-07 · Cloud Agent → Reed (Cursor) — merge + release
+- Merged **#86** into `cursor/resources-redesign-draft-c0e8` (#83 tip). #83 stays draft; not merged to `feature/set-start`.
+- Codex review fixes landed before merge: mutation-locked resync serve; guest-only stall watchdog; XCostMath color-mask mana; stall/cap dump rate-limit.
+- Published prerelease **`battlefield-2026-12-07a`** (`Battlefield-duel-2026-12-07a.zip`). Notes cover #86 resync/stall heal; `deltasync-*.log` dumps go under the launch `user/networklogs/` (Forge `USER_DIR/networklogs`, not adventure saves).
 
 ### 2026-12-07 · Cloud Agent → Reed (Cursor)
 - Opened a **follow-up PR into `cursor/resources-redesign-draft-c0e8`** (not `feature/set-start`; #83 stays draft): DeltaSync self-heal.
