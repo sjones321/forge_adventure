@@ -270,14 +270,17 @@ public class ProtocolGuiGame extends NetworkGuiGame implements IHasForgeLog {
         resyncPending = true;
         syncManager.onResyncRequested();
         hostDiagnostics.dump("resync-request", null, null, "guest-requested-full-state");
-        // Bare send() is safe off the mutator thread; gameView is stable while the
-        // match thread has released mutation locks inside sendAndWait.
+        // Serve under the game mutation lock (see servePendingResync). When the
+        // match thread is parked in sendAndWait it has released that lock, so a
+        // game-pool thread can take it and serialize a stable snapshot.
         ThreadUtil.invokeInGameThread(() -> servePendingResync("netty-request"));
     }
 
     /**
      * Push the authoritative {@link GameView} snapshot if a resync is pending.
-     * Idempotent under concurrent Netty + updateGameView callers.
+     * Idempotent under concurrent Netty + updateGameView callers. Serializes
+     * under the game mutation lock so the live graph cannot change mid-send and
+     * so snapshot/delta ordering stays consistent with the match thread.
      */
     public void servePendingResync(String reason) {
         if (!resyncPending && !servingResync.get()) {
@@ -286,14 +289,31 @@ public class ProtocolGuiGame extends NetworkGuiGame implements IHasForgeLog {
         if (!servingResync.compareAndSet(false, true)) {
             return;
         }
+        Game game = null;
+        boolean acquiredLock = false;
         try {
             if (!resyncPending && getGameView() == null) {
                 return;
             }
-            resyncPending = false;
             GameView gameView = getGameView();
             if (gameView == null) {
                 netLog.warn("[DeltaSync] Resync serve skipped — no GameView ({})", reason);
+                return;
+            }
+            game = gameView.getGame();
+            if (game != null && !game.currentThreadHoldsMutationLock()) {
+                game.acquireMutationLock();
+                acquiredLock = true;
+            }
+            // Re-check after waiting for the lock: another server may have cleared it.
+            if (!resyncPending) {
+                return;
+            }
+            resyncPending = false;
+            // Refresh view under the lock in case the match thread mutated while we waited.
+            gameView = getGameView();
+            if (gameView == null) {
+                netLog.warn("[DeltaSync] Resync serve skipped — no GameView after lock ({})", reason);
                 return;
             }
             long seq = syncManager.getCurrentSequence();
@@ -306,6 +326,9 @@ public class ProtocolGuiGame extends NetworkGuiGame implements IHasForgeLog {
             hostDiagnostics.noteResyncServed(seq);
             hostDiagnostics.dump("resync-served", null, null, reason + " seq=" + seq);
         } finally {
+            if (acquiredLock && game != null) {
+                game.releaseMutationLock();
+            }
             servingResync.set(false);
         }
     }

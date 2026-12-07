@@ -62,18 +62,31 @@ public abstract class NetworkGuiGame extends AbstractGuiGame implements IHasForg
      * Guest watchdog: if nothing has progressed for {@link DeltaSyncDiagnostics#STALL_TIMEOUT_MS}
      * while this seat believes it is waiting on the host (or stuck after a desync),
      * dump diagnostics and request a full-state resync.
+     * <p>Host {@code MatchGui} also extends this class, but its local controller is
+     * not a {@link NetGameController}. Gate on that so a normal wait on the other
+     * human never flips {@code clientResyncPending} on the host.
      */
     public void checkForStallAndMaybeResync(boolean localSeatWaitingOrShouldAct) {
         if (!localSeatWaitingOrShouldAct || getGameView() == null) {
+            return;
+        }
+        final IGameController controller = getGameController();
+        if (!(controller instanceof NetGameController)) {
             return;
         }
         long now = System.currentTimeMillis();
         if (!diagnostics.isStalled(now)) {
             return;
         }
+        // tryBeginResyncRequest rate-limits dumps + requests together (backoff + cap).
+        if (!diagnostics.tryBeginResyncRequest("stall-timeout")) {
+            return;
+        }
         diagnostics.recordStall(getGameView(), "no-progress-while-waiting");
         diagnostics.dump("stall", null, null, "no progress for " + DeltaSyncDiagnostics.STALL_TIMEOUT_MS + "ms");
-        requestFullStateResync("stall-timeout");
+        clientResyncPending = true;
+        netLog.warn("[DeltaSync] Requesting full state resync from server (stall-timeout)");
+        controller.requestResync();
     }
 
     @Override

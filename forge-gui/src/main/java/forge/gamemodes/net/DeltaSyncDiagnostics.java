@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -105,6 +106,7 @@ public final class DeltaSyncDiagnostics implements IHasForgeLog {
     private final AtomicLong lastProgressMs = new AtomicLong(System.currentTimeMillis());
     private final AtomicInteger resyncAttempts = new AtomicInteger();
     private final AtomicLong lastResyncRequestMs = new AtomicLong(0L);
+    private final AtomicBoolean capDumpWritten = new AtomicBoolean(false);
     private volatile boolean resyncInFlight;
     private volatile String lastPrompt = "";
     private volatile Path logDirOverride;
@@ -154,6 +156,7 @@ public final class DeltaSyncDiagnostics implements IHasForgeLog {
     public void noteResyncRecovered() {
         resyncInFlight = false;
         resyncAttempts.set(0);
+        capDumpWritten.set(false);
     }
 
     public int getResyncAttempts() {
@@ -169,9 +172,12 @@ public final class DeltaSyncDiagnostics implements IHasForgeLog {
         if (attempt >= MAX_RESYNC_ATTEMPTS) {
             record(SyncMsgType.RESYNC_REQUEST, -1L, null, null, null,
                     "BLOCKED cap=" + MAX_RESYNC_ATTEMPTS + " reason=" + reason);
-            netLog.error("[DeltaSync] Resync loop cap reached ({} attempts). Dumping diagnostics.",
-                    MAX_RESYNC_ATTEMPTS);
-            dump("resync-cap", null, null, reason);
+            // Cap dump once — stall/frame loops must not rewrite the file every tick.
+            if (capDumpWritten.compareAndSet(false, true)) {
+                netLog.error("[DeltaSync] Resync loop cap reached ({} attempts). Dumping diagnostics.",
+                        MAX_RESYNC_ATTEMPTS);
+                dump("resync-cap", null, null, reason);
+            }
             return false;
         }
         long backoff = Math.min(RESYNC_BACKOFF_CAP_MS,
