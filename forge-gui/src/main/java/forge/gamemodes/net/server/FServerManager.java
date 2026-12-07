@@ -632,6 +632,9 @@ public final class FServerManager implements IHasForgeLog, HostingServer.Server 
         final LobbySlotType type = slot.getType();
         if (type == LobbySlotType.LOCAL) {
             final IGuiGame gui = GuiBase.getInterface().getNewGuiGame();
+            if (gui == null) {
+                return null;
+            }
             gui.setNetGame();
             return gui;
         } else if (type == LobbySlotType.REMOTE) {
@@ -1363,7 +1366,9 @@ public final class FServerManager implements IHasForgeLog, HostingServer.Server 
 
                 broadcast(MessageEvent.warning(
                     String.format("%s disconnected. Waiting %s for reconnect...", username, formatTime(RECONNECT_TIMEOUT_SECONDS))));
-                lobbyListener.message(null, "(Host can use /skipreconnect to replace disconnected player with AI, or /skiptimeout to wait indefinitely.)", ChatMessage.MessageType.SYSTEM);
+                if (lobbyListener != null) {
+                    lobbyListener.message(null, "(Host can use /skipreconnect to replace disconnected player with AI, or /skiptimeout to wait indefinitely.)", ChatMessage.MessageType.SYSTEM);
+                }
                 netLog.info("[Disconnect] Player disconnected mid-game: {} (slot {}). Waiting for reconnect.", username, playerIndex);
             } else if (draftInProgress && client.hasValidSlot()) {
                 // Draft is in progress — let the draft host own the grace window and

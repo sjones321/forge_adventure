@@ -81,6 +81,9 @@ public class Zone implements java.io.Serializable, Iterable<Card> {
     }
 
     public final void reorder(final Card c, final int index) {
+        if (c == null) {
+            return;
+        }
         cardList.remove(c);
         cardList.add(index, c);
     }

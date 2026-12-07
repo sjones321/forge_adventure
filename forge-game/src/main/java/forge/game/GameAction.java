@@ -1117,7 +1117,13 @@ public class GameAction {
 
         game.forEachCardInGame(c -> {
             // need to get Card from preList if able
+            if (c == null) {
+                return true;
+            }
             final Card co = preList.get(c);
+            if (co == null) {
+                return true;
+            }
             for (StaticAbility stAb : co.getStaticAbilities()) {
                 if (stAb.checkMode(StaticAbilityMode.Continuous) && stAb.zonesCheck()) {
                     staticAbilities.add(stAb);

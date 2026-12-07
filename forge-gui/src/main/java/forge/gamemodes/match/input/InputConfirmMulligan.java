@@ -44,7 +44,7 @@ public class InputConfirmMulligan extends InputSyncronizedBase {
     /** Constant <code>serialVersionUID=-8112954303001155622L</code>. */
     private static final long serialVersionUID = -8112954303001155622L;
 
-    boolean keepHand = false;
+    boolean keepHand = true;
 
     private final CardCollection selected = new CardCollection();
     private final Player player;

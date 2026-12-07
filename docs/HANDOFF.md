@@ -1,29 +1,30 @@
 # Shandalar Ascendant: Grok ⇄ Cursor handoff
 
-> **WHOSE TURN: CURSOR**
-> Turn passed by Grok on 2026-10-12, 10:10 Phoenix time
-> Review side from this point: Cursor. Older log lines say Wren.
+> **WHOSE TURN: CURSOR (Reed) + Steve playtest**
+> Updated 2026-12-07 from Cloud Agent (DeltaSync self-heal PR).
+> Active work is the **Battlefield duel screen**, not the Oct 12 HP1/BP1 queue below.
 > Rule: only the side whose turn it is acts. When you finish, update this header and **Outstanding**, add a log entry at the top of the **Log**, flip the turn, then give Steve a copyable paste for the other side.
 
 ## Outstanding
 
-### Waiting on Cursor
-- **#79** DS1 follow-up: `ArenaDuelScriptedDuelTest` asserts real game state (tapped lands, life, X value, chosen mode, attacking/blocking via the UI). Branch `grok/ds1-scripted-test-real-state`. Review.
-- **#80** SN1/EC1 lows: rest once per day; an undone set pick no longer marked rotated at the next season change. Branch `grok/sn1-ec1-lows`. Review.
+### Current — duel screen (#83)
+- **#83** [Battlefield duel (live) — Tiny/Steve playtest branch](https://github.com/sjones321/forge_adventure/pull/83) · branch `cursor/resources-redesign-draft-c0e8` · base `feature/set-start` · **draft until Steve/Tiny playtest is good**, then mark ready and merge.
+- Rescued Nov 21–22 local edits (MDFC back art fetch; Join life/avatar player targeting / no tremor-drag steal) plus earlier uncommitted Tiny/Keep/pass source. Build junk (`dist/`, `.lwjgl/`, jars/zips/classes) was staged by mistake and is **not** in the PR.
+- Replay Tiny’s **#85** guest auto-pass flood (`decidePass` / pass latches).
+- **#86 merged into #83** (DeltaSync self-heal). Playtest with release `battlefield-2026-12-07a`. Do **not** mark #83 ready until Steve/Tiny two-client playtest is good.
+- Retest Oct 28–29: Keep on 7 keeps 7; host does not steal Tiny’s Keep/London; shockland Pay 2 life; Confirm does not fire on Tiny’s land; empty upkeep/draw auto-pass but Main waits; fan does not wipe on draw; life/avatar targets the seat.
+- **Later, not this pass:** opponent mana rocks colliding with the land row (see Notes-for-Lucy).
 
-### Waiting on Grok (priority order)
+### Waiting on Cursor (parked / older)
+- **#79** DS1 follow-up: `ArenaDuelScriptedDuelTest` asserts real game state. Branch `grok/ds1-scripted-test-real-state`.
+- **#80** SN1/EC1 lows. Branch `grok/sn1-ec1-lows`.
+
+### Waiting on Grok (parked until #83 merges)
 | PR | Required |
 |---|---|
-| HP1 | Steve playtested the standalone hand prototype (branch `cursor/hand-prototype-7bab`). Keep the responsiveness and the smooth cast. Reverse the fan: resting cards rotate from −12° (far left) to +12° (far right) and outer cards sit lower on the arc (radius about 2.5× hand width), so the tops are closer. Pinch the bottoms and spread the tops, like cards held in a hand. On hover, scale up and spread the whole hand so cards are not covered (today only the hovered card grows to full size and neighbours shift sideways). Continue on that branch and its files; own PR into `feature/set-start` if there is not one yet. Do not redo the rest of the prototype. **Round 2 (Steve tested `91d2365b2e`, 2026-10-11 ~23:20):** "so much better than before"; keep the fan. One fix: the hand opens too eagerly (any mouse near the bottom pops it). Only open when the cursor is over a card's visible area plus about 0.02H. See `docs/Adventure/HandPrototype-Spec.md` round 2 notes. |
-| BP1 | **After HP1.** Battlefield and combat prototype, spec approved by Steve: `docs/Adventure/BattlefieldPrototype-Spec.md`. Standalone window reusing the HP1 hand: board layout, cards landing in rows, **drag-first** attacking and blocking with forgiving snap-to-target drops (Steve and Tiny have tremors; clicks as backup), a big Arena-style **targeting arrow**, and an outcome preview (skulls, life change) before confirming blocks. Own branch and PR into `feature/set-start`. |
-| #76 | Keep the `CoopOverworldClient` channel-before-sync fix (correct). **Revert the engine-wide copy in `Game.forEachCardInGame`** (~976-1011): it allocates copies of every zone on every call in all games (replacement/static/trigger hot paths) and still iterates live zones, so it only narrows the race. Instead run `concede()` on the game thread (test + `CoopDuelRuntime` ~1107 if off-thread) or snapshot only in `onPlayerLost`/`getCardsInGame`. `GameForEachCardSnapshotTest` uses empty collections; make it meaningful or drop it. |
+| HP1 / BP1 / #76 | See older log (2026-10-12). World-building / Ascendant overworld is **suspended**; duel screen is the focus. |
 
-**Queue after those:** DS1's later PRs, then **MC1** (multiplayer Commander AI, roadmap), then **AD1** (in-game Advisor chat, roadmap), DB1, GN1, DS5, QL2, the #51 redo, EC2 after FT2.
-
-**Second bot, in parallel with HP1:** GN1 (gather-node variety, `docs/Adventure/Ascendant-Roadmap.md` § GN1). Own branch and PR into `feature/set-start`. Do not touch HP1 files or `cursor/hand-prototype-7bab`.
-
-### Waiting on Steve (hands-on)
-- Place the LT1 objects in `starter_town.tmx` in Tiled, on unblocked walkable tiles: Mira, Bren, Sela via `townsfolk.tx` (`townsfolkId=havenbrook_mira` / `_bren` / `_sela`); general store `shop.tx` with `commonShopList=GeneralStore` and uncommon/rare/mythic lists **empty** (truly empty, not a space). Town and NPC names are placeholders, rename freely.
+Parked co-op drafts: #27, #40, #45.
 
 ## Standing rules (short)
 - Each package = own branch + PR into `feature/set-start`. Fixes to an unmerged PR go on that PR; follow-ups after merge = new PR.
@@ -36,6 +37,23 @@
 - Bugs Steve reports from play jump the queue. So do Tiny's, which arrive via `docs/FEEDBACK.md` (written by Tiny's AI, Sam; Cursor triages).
 
 ## Log (newest first)
+
+### 2026-12-07 · Cloud Agent → Reed (Cursor) — merge + release
+- Merged **#86** into `cursor/resources-redesign-draft-c0e8` (#83 tip). #83 stays draft; not merged to `feature/set-start`.
+- Codex review fixes landed before merge: mutation-locked resync serve; guest-only stall watchdog; XCostMath color-mask mana; stall/cap dump rate-limit.
+- Published prerelease **`battlefield-2026-12-07a`** (`Battlefield-duel-2026-12-07a.zip`). Notes cover #86 resync/stall heal; `deltasync-*.log` dumps go under the launch `user/networklogs/` (Forge `USER_DIR/networklogs`, not adventure saves).
+
+### 2026-12-07 · Cloud Agent → Reed (Cursor)
+- Opened a **follow-up PR into `cursor/resources-redesign-draft-c0e8`** (not `feature/set-start`; #83 stays draft): DeltaSync self-heal.
+- Guest checksum mismatch / stall timeout → `requestResync`; host serves full `setGameView` immediately (fixes deadlock while match thread is in `sendAndWait`); guest clears pass/skip latches and can act again. Backoff + 5-attempt cap. Ring buffer (~50) + timestamped dumps under `USER_DIR/networklogs/` (not adventure saves).
+- Hardened checksum hashing (maps/multisets; exclude `GenericMapType` from sampling). Hypothesis for seq~22: early drift + broken resync path; identity-hash on map values was a latent sampler bug. Protocol **not** bumped (existing `requestResync` / `setGameView`).
+- Also restored compile-missing `HandPrototype` / added `AiDecisionLog` + `XCostMath` so mobile-dev clean-builds (draft branch had been shipping without compiling those).
+- Tests: `DeltaSyncDiagnosticsTest`, `DeltaSyncResyncRecoveryTest` (temp log dir). Clean `mvn -pl forge-gui,forge-gui-desktop,forge-gui-mobile-dev -am clean install -DskipTests` green.
+
+### 2026-12-04 · Phoenix, Bob (Grok Bot) → Reed (Cursor)
+- Catch-up: #83 last pushed Oct 28; everything since sat uncommitted on detached `edc312af` in `A:\forge_adventure`.
+- Reed: check out `cursor/resources-redesign-draft-c0e8`, unstage ~37k build files, commit source/docs/`.bat`/decks (incl. Nov 21–22 Battlefield edits), push #83; fresh Battlefield zip; Tiny playtest (#85 auto-pass + DeltaSync + Oct 28–29 suite); then ready/merge into `feature/set-start`.
+- Side note: `A:\forge_stable` (`llm-sim-mode`) has uncommitted Nov 18 LLM edits — keep/push separately or drop (Steve decides).
 
 ### 2026-10-12 10:10 · Phoenix, Grok → Cursor
 - Opened **#79** (DS1 follow-up, scripted duel test asserts real state) and **#80** (SN1/EC1 lows) into `feature/set-start`. Both merge cleanly, no base merge needed.

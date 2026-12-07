@@ -345,7 +345,10 @@ public final class NetworkChecksumUtil {
             if (type == TrackableTypes.CardStateViewType
                     || type == TrackableTypes.CombatViewType
                     || type == TrackableTypes.IPaperCardType
-                    || type == TrackableTypes.StackItemViewListType) {
+                    || type == TrackableTypes.StackItemViewListType
+                    // Generic maps hold live object graphs (combat bands); content hashing
+                    // is not stable across host/guest object identity.
+                    || type == TrackableTypes.GenericMapType) {
                 continue;
             }
             eligibleProperties.add(prop);
@@ -443,7 +446,7 @@ public final class NetworkChecksumUtil {
      * different Java object instances (server vs client deserialized).
      * Types without a content-based hashCode() need explicit handling here.
      */
-    static int hashPropertyValue(Object value) {
+    public static int hashPropertyValue(Object value) {
         if (value == null) {
             return 0;
         }
@@ -458,11 +461,22 @@ public final class NetworkChecksumUtil {
             ids.sort(null);
             return ids.hashCode();
         }
+        if (value instanceof Multiset<?> multi) {
+            // Guava Multiset iteration order is not guaranteed across JVMs — sort counts by element key.
+            List<String> parts = new ArrayList<>(multi.elementSet().size());
+            for (Object element : multi.elementSet()) {
+                parts.add(String.valueOf(element) + '=' + multi.count(element));
+            }
+            parts.sort(null);
+            return parts.hashCode();
+        }
         if (value instanceof Map) {
             Map<?, ?> map = (Map<?, ?>) value;
             List<Integer> entryHashes = new ArrayList<>(map.size());
             for (Map.Entry<?, ?> entry : map.entrySet()) {
-                entryHashes.add(31 * hashPropertyValue(entry.getKey()) + Objects.hashCode(entry.getValue()));
+                // Values must use content hashing too — Objects.hashCode is identity-based for
+                // many game objects and was a latent server/client divergence source.
+                entryHashes.add(31 * hashPropertyValue(entry.getKey()) + hashPropertyValue(entry.getValue()));
             }
             entryHashes.sort(null);
             return entryHashes.hashCode();

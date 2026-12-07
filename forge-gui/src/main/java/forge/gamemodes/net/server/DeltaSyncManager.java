@@ -606,6 +606,15 @@ public class DeltaSyncManager implements IHasForgeLog {
     }
 
     /**
+     * After a full-state snapshot was pushed for recovery, force a near-term
+     * checksum so the guest can confirm it healed (or request another resync).
+     */
+    public void onResyncServed() {
+        packetsSinceLastChecksum = Math.max(packetsSinceLastChecksum, checksumInterval - 1);
+        cleanChecksumStreak = 0;
+    }
+
+    /**
      * Reset all tracking state for reconnection.
      * Unregisters this consumer from all tracked objects.
      * After reset, the next sync will be treated as a fresh initial sync.

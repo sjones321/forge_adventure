@@ -26,10 +26,12 @@ import forge.trackable.TrackableCollection;
 import forge.trackable.Tracker;
 import forge.util.FSerializableFunction;
 import forge.util.ITriggerEvent;
+import forge.util.ThreadUtil;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
@@ -61,6 +63,8 @@ public class ProtocolGuiGame extends NetworkGuiGame implements IHasForgeLog {
     private boolean fallbackLogged = false;  // Prevent duplicate fallback log messages
     private volatile boolean paused;
     private volatile boolean resyncPending;
+    private final AtomicBoolean servingResync = new AtomicBoolean(false);
+    private final DeltaSyncDiagnostics hostDiagnostics = new DeltaSyncDiagnostics("host");
 
     private GameEventForwarder forwarder;
     private boolean flushing;
@@ -68,6 +72,11 @@ public class ProtocolGuiGame extends NetworkGuiGame implements IHasForgeLog {
     public ProtocolGuiGame(final IRemote remote) {
         sender = new GameProtocolSender(remote);
         syncManager = new DeltaSyncManager();
+    }
+
+    /** Host-side stall/desync diagnostics. */
+    public DeltaSyncDiagnostics getHostDeltaSyncDiagnostics() {
+        return hostDiagnostics;
     }
 
     /**
@@ -230,8 +239,7 @@ public class ProtocolGuiGame extends NetworkGuiGame implements IHasForgeLog {
         // Resync requested by client (checksum mismatch) — send full state
         // from the game thread where the gameView is consistent.
         if (resyncPending) {
-            resyncPending = false;
-            sendFullState();
+            servePendingResync("updateGameView");
             return;
         }
 
@@ -253,12 +261,76 @@ public class ProtocolGuiGame extends NetworkGuiGame implements IHasForgeLog {
     }
 
     /**
-     * Request a full state resync on the next updateGameView call.
-     * Called from the Netty thread; the actual send happens on the game thread.
+     * Mark that the guest asked for a full snapshot. Also schedules an immediate
+     * serve on a game-pool thread: the match thread is often blocked in
+     * {@code sendAndWait} for this same guest, so waiting for the next
+     * {@link #updateGameView} deadlocks the duel.
      */
     public void setResyncPending() {
         resyncPending = true;
         syncManager.onResyncRequested();
+        hostDiagnostics.dump("resync-request", null, null, "guest-requested-full-state");
+        // Serve under the game mutation lock (see servePendingResync). When the
+        // match thread is parked in sendAndWait it has released that lock, so a
+        // game-pool thread can take it and serialize a stable snapshot.
+        ThreadUtil.invokeInGameThread(() -> servePendingResync("netty-request"));
+    }
+
+    /**
+     * Push the authoritative {@link GameView} snapshot if a resync is pending.
+     * Idempotent under concurrent Netty + updateGameView callers. Serializes
+     * under the game mutation lock so the live graph cannot change mid-send and
+     * so snapshot/delta ordering stays consistent with the match thread.
+     */
+    public void servePendingResync(String reason) {
+        if (!resyncPending && !servingResync.get()) {
+            return;
+        }
+        if (!servingResync.compareAndSet(false, true)) {
+            return;
+        }
+        Game game = null;
+        boolean acquiredLock = false;
+        try {
+            if (!resyncPending && getGameView() == null) {
+                return;
+            }
+            GameView gameView = getGameView();
+            if (gameView == null) {
+                netLog.warn("[DeltaSync] Resync serve skipped — no GameView ({})", reason);
+                return;
+            }
+            game = gameView.getGame();
+            if (game != null && !game.currentThreadHoldsMutationLock()) {
+                game.acquireMutationLock();
+                acquiredLock = true;
+            }
+            // Re-check after waiting for the lock: another server may have cleared it.
+            if (!resyncPending) {
+                return;
+            }
+            resyncPending = false;
+            // Refresh view under the lock in case the match thread mutated while we waited.
+            gameView = getGameView();
+            if (gameView == null) {
+                netLog.warn("[DeltaSync] Resync serve skipped — no GameView after lock ({})", reason);
+                return;
+            }
+            long seq = syncManager.getCurrentSequence();
+            netLog.warn("[DeltaSync] Serving full-state resync seq={} ({})", seq, reason);
+            send(ProtocolMethod.setGameView, gameView, seq);
+            initialSyncSent = true;
+            // Keep consumer registrations; dirty bits from post-snapshot changes
+            // still drive the next deltas. Force a near-term checksum to verify heal.
+            syncManager.onResyncServed();
+            hostDiagnostics.noteResyncServed(seq);
+            hostDiagnostics.dump("resync-served", null, null, reason + " seq=" + seq);
+        } finally {
+            if (acquiredLock && game != null) {
+                game.releaseMutationLock();
+            }
+            servingResync.set(false);
+        }
     }
 
     /**
@@ -274,6 +346,7 @@ public class ProtocolGuiGame extends NetworkGuiGame implements IHasForgeLog {
         long seq = syncManager.getCurrentSequence();
         send(ProtocolMethod.setGameView, gameView, seq);
         initialSyncSent = true;
+        hostDiagnostics.recordSetGameView(seq, gameView, "sendFullState");
 
         // Consumer registration is deferred — it happens on the first collectDeltas()
         // call (see updateGameView). This ensures that all objects created during game
