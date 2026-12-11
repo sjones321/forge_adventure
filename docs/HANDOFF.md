@@ -38,7 +38,7 @@
 ## Log (newest first)
 
 ### 2026-12-11 · Cursor (deck-guide Prototype 1)
-- Opened PR into `feature/set-start` on branch `cursor/deck-guide-prototype1-42c9`: Forge AI reads owner `.md` deck field guides (`decision-rules v1`) for mulligan keep/mull, London bottoming, and Turn 1/2 / mana-sequencing land picks. Guides live in `USER_DIR/deck-guides/`; decision logs in `USER_DIR/ai-logs/`. Package `forge.ai.deckguide`. Does not touch adventure saves or `starter_town.tmx`.
+- Opened **#87** into `feature/set-start` on branch `cursor/deck-guide-prototype1-42c9`: Forge AI reads owner `.md` deck field guides (`decision-rules v1`) for mulligan keep/mull, London bottoming, and Turn 1/2 / mana-sequencing land picks. Guides live in `USER_DIR/deck-guides/`; decision logs in `USER_DIR/ai-logs/`. Package `forge.ai.deckguide`. Does not touch adventure saves or `starter_town.tmx`.
 
 ### 2026-10-12 10:10 · Phoenix, Grok → Cursor
 - Opened **#79** (DS1 follow-up, scripted duel test asserts real state) and **#80** (SN1/EC1 lows) into `feature/set-start`. Both merge cleanly, no base merge needed.
