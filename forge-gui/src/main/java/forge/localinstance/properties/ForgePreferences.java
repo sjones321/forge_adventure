@@ -235,6 +235,12 @@ public class ForgePreferences extends AbstractPreferences<ForgePreferences.FPref
         PRELOAD_CUSTOM_DRAFTS ("false"),
 
         DECK_DEFAULT_CARD_LIMIT ("4"),
+        /**
+         * Absolute path to an external folder of {@code .md} deck field guides
+         * (e.g. the owner's {@code mtga-field-guide/decks}). Mirrored to
+         * {@code -Dforge.deckGuidesDir} at startup. Empty = unset (search Forge decks / deck-guides).
+         */
+        DECK_GUIDES_DIR (""),
         DECKGEN_CARDBASED ("true"),
         DECKGEN_SINGLETONS ("false"),
         DECKGEN_ARTIFACTS ("false"),
