@@ -663,6 +663,8 @@ public class DuelScene extends ForgeScene {
         // AI1: LLM opponent (Ascendant only). Settings in llm_opponent.properties; key never in the save.
         if (Config.ascendant()) {
             System.setProperty("forge.llm.dir", ForgeConstants.USER_DIR);
+            System.setProperty("forge.deckguide.userDir", ForgeConstants.USER_DIR);
+            forge.ai.deckguide.DeckGuidePaths.ensureDirs();
             LlmOpponent.setActive(true);
             ConfigData llmCfg = Config.instance().getConfigData();
             LlmOpponent.applyAscendantTunables(llmCfg.llmMulliganMinHandSize,

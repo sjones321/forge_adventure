@@ -92,6 +92,9 @@ public final class Main {
         // Start splash screen first, then data models, then controller.
         if (args.length == 0) {
             Singletons.initializeOnce(true);
+            // Deck-guide AI reads/writes USER_DIR/deck-guides and USER_DIR/ai-logs (not adventure saves).
+            System.setProperty("forge.deckguide.userDir", forge.localinstance.properties.ForgeConstants.USER_DIR);
+            forge.ai.deckguide.DeckGuidePaths.ensureDirs();
 
             // Controller can now step in and take over.
             Singletons.getControl().initialize();

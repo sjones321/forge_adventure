@@ -473,6 +473,12 @@ public class AiController {
             return null;
         }
 
+        // Deck-guide land sequencing (Prototype 1): prefer/avoid specific lands when a rule fires.
+        Card guideLand = forge.ai.deckguide.DeckGuideAdvisor.adviseLandToPlay(player, landList);
+        if (guideLand != null && landList.contains(guideLand)) {
+            return guideLand;
+        }
+
         CardCollection nonLandsInHand = CardLists.filter(player.getCardsIn(ZoneType.Hand), CardPredicates.NON_LANDS);
 
         // Some considerations for Momir/MoJhoSto

@@ -799,6 +799,11 @@ public class PlayerControllerAi extends PlayerController {
         if (player.getCardsIn(ZoneType.Hand).isEmpty()) {
             return true;
         }
+        // Deck-guide field rules (Prototype 1) before LLM / stock Forge AI.
+        Boolean guideKeep = forge.ai.deckguide.DeckGuideAdvisor.adviseMulliganKeep(player, cardsToReturn);
+        if (guideKeep != null) {
+            return guideKeep;
+        }
         if (LlmOpponent.isActive()) {
             Boolean keep = LlmOpponent.runWithDecisionBudget("mulligan",
                     () -> LlmOpponent.chooseKeepHand(player, cardsToReturn));
@@ -816,7 +821,13 @@ public class PlayerControllerAi extends PlayerController {
         int numLandsDesired = (player.getStartingHandSize() - cardsToReturn) / 2;
 
         CardCollection toReturn = new CardCollection();
-        for (int i = 0; i < cardsToReturn; i++) {
+        // Deck-guide bottoming priorities first; stock AI fills any remainder.
+        CardCollection guideBottom = forge.ai.deckguide.DeckGuideAdvisor.adviseBottom(player, hand, cardsToReturn);
+        if (guideBottom != null && !guideBottom.isEmpty()) {
+            toReturn.addAll(guideBottom);
+        }
+
+        for (int i = toReturn.size(); i < cardsToReturn; i++) {
             hand.removeAll(toReturn);
 
             CardCollection landsInHand = CardLists.filter(hand, CardPredicates.LANDS);
