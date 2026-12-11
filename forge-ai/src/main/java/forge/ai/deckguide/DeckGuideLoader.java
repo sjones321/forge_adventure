@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -16,11 +17,19 @@ import forge.game.player.Player;
 import forge.game.player.RegisteredPlayer;
 
 /**
- * Resolves a deck's markdown guide from:
+ * Resolves a deck's markdown guide.
+ *
+ * <p>Identity: {@code AiHints=DeckGuide$&lt;guideName&gt;}, else the deck's name.
+ *
+ * <p>File search order ({@link DeckGuidePaths#guideSearchRoots()}):
  * <ol>
- *   <li>{@code AiHints} metadata {@code DeckGuide$&lt;guideName&gt;}</li>
- *   <li>Matching the deck name to {@code &lt;guideName&gt;.md} under {@code USER_DIR/deck-guides/}</li>
- *   <li>Classpath resource {@code /deck-guides/&lt;name&gt;.md} as a bundled fallback</li>
+ *   <li>Explicit external directory ({@code -Dforge.deckGuidesDir} / {@code FORGE_DECK_GUIDES_DIR}
+ *       / preference {@code DECK_GUIDES_DIR})</li>
+ *   <li>Forge decks directory ({@code DECK_BASE_DIR} / {@code USER_DIR/decks/}) and standard
+ *       subfolders ({@code constructed/}, {@code commander/}, {@code brawl/}, …), following
+ *       symlinks and Windows junctions</li>
+ *   <li>{@code USER_DIR/deck-guides/} fallback</li>
+ *   <li>Bundled classpath {@code /deck-guides/}</li>
  * </ol>
  */
 public final class DeckGuideLoader {
@@ -60,21 +69,26 @@ public final class DeckGuideLoader {
     }
 
     /**
-     * Load by guide name (file stem or frontmatter {@code name}). Searches user folder then classpath.
+     * Load by guide name (file stem or frontmatter {@code name}).
+     * Searches configured external dir → Forge decks → deck-guides → classpath.
      */
     public static DeckGuide loadByGuideName(String guideName) {
         if (guideName == null || guideName.isBlank()) {
             return null;
         }
         DeckGuidePaths.ensureDirs();
-        File userFile = findInFolder(DeckGuidePaths.guidesDir(), guideName);
-        if (userFile != null) {
-            return loadFileCached(userFile);
-        }
-        // Also try exact "<name>.md"
-        File exact = new File(DeckGuidePaths.guidesDir(), guideName + ".md");
-        if (exact.isFile()) {
-            return loadFileCached(exact);
+        for (File root : DeckGuidePaths.guideSearchRoots()) {
+            File found = findInFolder(root, guideName);
+            if (found != null) {
+                return loadFileCached(found);
+            }
+            File exact = new File(root, guideName + ".md");
+            if (exact.isFile() || Files.isRegularFile(exact.toPath())) {
+                File resolved = resolveFile(exact);
+                if (resolved != null) {
+                    return loadFileCached(resolved);
+                }
+            }
         }
         return loadClasspath(guideName);
     }
@@ -109,37 +123,59 @@ public final class DeckGuideLoader {
         }
     }
 
-    private static File findInFolder(File folder, String guideName) {
+    /**
+     * Find a guide in {@code folder} by filename stem or frontmatter {@code name:}.
+     * Follows symlinked {@code .md} files to their targets.
+     */
+    static File findInFolder(File folder, String guideName) {
         if (folder == null || !folder.isDirectory()) {
             return null;
         }
         String want = guideName.strip().toLowerCase(Locale.ROOT);
-        File[] files = folder.listFiles((dir, name) -> name.endsWith(".md") && !name.startsWith("_"));
+        File[] files = folder.listFiles((dir, name) ->
+                name.toLowerCase(Locale.ROOT).endsWith(".md") && !name.startsWith("_"));
         if (files == null) {
             return null;
         }
         for (File f : files) {
-            // filename stem
-            String stem = f.getName();
+            File resolved = resolveFile(f);
+            if (resolved == null) {
+                continue;
+            }
+            String stem = resolved.getName();
             int dot = stem.lastIndexOf('.');
             if (dot > 0) {
                 stem = stem.substring(0, dot);
             }
             if (stem.equalsIgnoreCase(guideName) || stem.toLowerCase(Locale.ROOT).equals(want)) {
-                return f;
+                return resolved;
             }
-            // frontmatter name (read head only)
             try {
-                String head = readHead(f, 2500);
+                String head = readHead(resolved, 2500);
                 String fmName = frontmatterName(head);
                 if (fmName != null && fmName.strip().equalsIgnoreCase(guideName.strip())) {
-                    return f;
+                    return resolved;
                 }
             } catch (IOException ignored) {
                 // try next
             }
         }
         return null;
+    }
+
+    /** Resolve a file through symlinks; return null if missing. */
+    static File resolveFile(File f) {
+        if (f == null) {
+            return null;
+        }
+        try {
+            if (!Files.exists(f.toPath())) {
+                return null;
+            }
+            return f.toPath().toRealPath().toFile();
+        } catch (IOException e) {
+            return f.isFile() ? f : null;
+        }
     }
 
     private static DeckGuide loadClasspath(String guideName) {
@@ -161,7 +197,6 @@ public final class DeckGuideLoader {
                 DeckGuideLogger.log("Classpath guide failed for " + path + ": " + e.getMessage());
             }
         }
-        // Try listing known bundled name
         String bundled = CLASSPATH_PREFIX + "Brawl - Talrand.md";
         if (guideName.toLowerCase(Locale.ROOT).contains("talrand")) {
             try (InputStream in = DeckGuideLoader.class.getResourceAsStream(bundled)) {
@@ -179,7 +214,7 @@ public final class DeckGuideLoader {
 
     private static String readHead(File f, int maxChars) throws IOException {
         byte[] buf = new byte[maxChars];
-        try (InputStream in = java.nio.file.Files.newInputStream(f.toPath())) {
+        try (InputStream in = Files.newInputStream(f.toPath())) {
             int n = in.read(buf);
             if (n <= 0) {
                 return "";
@@ -205,7 +240,11 @@ public final class DeckGuideLoader {
     }
 
     private static String cacheKey(File f) {
-        return f.getAbsolutePath();
+        try {
+            return f.getCanonicalPath();
+        } catch (IOException e) {
+            return f.getAbsolutePath();
+        }
     }
 
     private static final class CacheEntry {

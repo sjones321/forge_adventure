@@ -73,21 +73,7 @@ public final class GameStateFactExtractor {
         f.put("mulligans", player.getStats() == null ? 0 : player.getStats().getMulliganCount());
         f.put("mulligan_count", f.getInt("mulligans"));
 
-        // on_play: first player in turn order went first
-        Boolean onPlay = null;
-        if (game != null && !game.getPlayers().isEmpty()) {
-            Player first = game.getPlayers().get(0);
-            // During mulligan, turn may be 0; still know who is first in the match seat order.
-            onPlay = first != null && first.equals(player);
-            // Prefer phase handler when available and turn has started.
-            if (ph != null && ph.getTurn() > 0) {
-                // Reconstruct: if player's first turn number matches seat expectation is hard;
-                // use whether this player has taken fewer turns than opponents when turn>0.
-                // Safer: RegisteredPlayer / match first-player flag is not always exposed —
-                // fall back to "player is the starting player if they act first on turn 1".
-            }
-        }
-        f.put("on_play", onPlay);
+        // on_play: set only by extractMulligan(firstPlayer). Seat order is not a reliable signal.
 
         if (ph != null) {
             boolean myTurn = ph.isPlayerTurn(player);
@@ -170,17 +156,30 @@ public final class GameStateFactExtractor {
         return f;
     }
 
-    /** Facts for mulligan evaluation (opening hand). */
-    public static GameFacts extractMulligan(Player player, boolean onPlayHint) {
+    /**
+     * Facts for mulligan evaluation (opening hand).
+     *
+     * @param firstPlayer the player going first this game (from MulliganService), or null
+     */
+    public static GameFacts extractMulligan(Player player, Player firstPlayer) {
         GameFacts f = extract(player);
         f.put("mulligan", Boolean.TRUE);
-        if (onPlayHint || f.getBool("on_play") == null) {
-            // Prefer explicit hint from match when available
-            if (player.getGame() != null && !player.getGame().getPlayers().isEmpty()) {
-                f.put("on_play", player.getGame().getPlayers().get(0).equals(player));
-            }
+        if (firstPlayer != null && player != null) {
+            f.put("on_play", firstPlayer.equals(player));
+        } else {
+            // Unknown — never guess from seat order (review: seating ≠ starting player).
+            f.put("on_play", null);
         }
         return f;
+    }
+
+    /** @deprecated use {@link #extractMulligan(Player, Player)} with the real first player */
+    @Deprecated
+    public static GameFacts extractMulligan(Player player, boolean onPlayHint) {
+        if (onPlayHint && player != null) {
+            return extractMulligan(player, player);
+        }
+        return extractMulligan(player, (Player) null);
     }
 
     public static CardView toView(Card c) {

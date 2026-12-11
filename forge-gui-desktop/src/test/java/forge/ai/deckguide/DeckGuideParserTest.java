@@ -94,9 +94,13 @@ public class DeckGuideParserTest {
         Files.writeString(dest.toPath(), talrandText, StandardCharsets.UTF_8);
 
         String prev = System.getProperty(DeckGuidePaths.PROP_DECKGUIDE_USER_DIR);
+        String prevGuides = System.getProperty(DeckGuidePaths.PROP_DECK_GUIDES_DIR);
+        String prevDecks = System.getProperty(DeckGuidePaths.PROP_DECKS_DIR);
         try {
             DeckGuideLoader.clearCache();
             System.setProperty(DeckGuidePaths.PROP_DECKGUIDE_USER_DIR, temp.getAbsolutePath());
+            System.clearProperty(DeckGuidePaths.PROP_DECK_GUIDES_DIR);
+            System.clearProperty(DeckGuidePaths.PROP_DECKS_DIR);
             DeckGuide g = DeckGuideLoader.loadByGuideName("Brawl - Talrand");
             Assert.assertNotNull(g);
             Assert.assertEquals(g.getParseStats().getParsedRules(), 163);
@@ -107,6 +111,16 @@ public class DeckGuideParserTest {
                 System.clearProperty(DeckGuidePaths.PROP_DECKGUIDE_USER_DIR);
             } else {
                 System.setProperty(DeckGuidePaths.PROP_DECKGUIDE_USER_DIR, prev);
+            }
+            if (prevGuides == null) {
+                System.clearProperty(DeckGuidePaths.PROP_DECK_GUIDES_DIR);
+            } else {
+                System.setProperty(DeckGuidePaths.PROP_DECK_GUIDES_DIR, prevGuides);
+            }
+            if (prevDecks == null) {
+                System.clearProperty(DeckGuidePaths.PROP_DECKS_DIR);
+            } else {
+                System.setProperty(DeckGuidePaths.PROP_DECKS_DIR, prevDecks);
             }
         }
     }

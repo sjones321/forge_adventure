@@ -800,7 +800,8 @@ public class PlayerControllerAi extends PlayerController {
             return true;
         }
         // Deck-guide field rules (Prototype 1) before LLM / stock Forge AI.
-        Boolean guideKeep = forge.ai.deckguide.DeckGuideAdvisor.adviseMulliganKeep(player, cardsToReturn);
+        Boolean guideKeep = forge.ai.deckguide.DeckGuideAdvisor.adviseMulliganKeep(
+                player, firstPlayer, cardsToReturn);
         if (guideKeep != null) {
             return guideKeep;
         }

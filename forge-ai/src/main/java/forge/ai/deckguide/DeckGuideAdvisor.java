@@ -22,12 +22,20 @@ public final class DeckGuideAdvisor {
      * {@code Boolean.TRUE} = keep, {@code Boolean.FALSE} = mulligan, {@code null} = no guide advice.
      */
     public static Boolean adviseMulliganKeep(Player player, int cardsToReturn) {
+        return adviseMulliganKeep(player, null, cardsToReturn);
+    }
+
+    /**
+     * @param firstPlayer the player who goes first this game (from {@code MulliganService}),
+     *                    or {@code null} to infer cautiously
+     */
+    public static Boolean adviseMulliganKeep(Player player, Player firstPlayer, int cardsToReturn) {
         DeckGuide guide = DeckGuideLoader.forPlayer(player);
         if (guide == null) {
             DeckGuideLogger.logDecision("mulligan", null, null, null, false);
             return null;
         }
-        GameFacts facts = GameStateFactExtractor.extractMulligan(player, false);
+        GameFacts facts = GameStateFactExtractor.extractMulligan(player, firstPlayer);
         facts.put("cards_to_return", cardsToReturn);
         CardResolver cards = GameStateFactExtractor.resolverFor(player, guide);
 
@@ -70,7 +78,7 @@ public final class DeckGuideAdvisor {
             DeckGuideLogger.logDecision("bottom", null, null, null, false);
             return null;
         }
-        GameFacts facts = GameStateFactExtractor.extractMulligan(player, false);
+        GameFacts facts = GameStateFactExtractor.extractMulligan(player, null);
         CardResolver cards = GameStateFactExtractor.resolverFor(player, guide);
 
         GuideRule bottomRule = null;
