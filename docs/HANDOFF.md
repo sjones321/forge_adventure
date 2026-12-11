@@ -37,6 +37,9 @@
 
 ## Log (newest first)
 
+### 2026-12-11 · Cursor (deck-guide Prototype 1 merged + Windows build)
+- Merged **#87** into `feature/set-start` as `fd3e604fedb`. Prerelease tag **`forge-ai-deckguide-2026-12-11a`**: native desktop Forge zip (`Forge-AI-DeckGuide-2026-12-11a.zip`) with `Start Forge AI DeckGuide.bat` (console + optional `FORGE_DECK_GUIDES_DIR`). Not Adventure/BattlefieldLive.
+
 ### 2026-12-11 · Cursor (deck-guide Prototype 1)
 - Opened **#87** into `feature/set-start` on branch `cursor/deck-guide-prototype1-42c9`: Forge AI reads owner `.md` deck field guides (`decision-rules v1`) for mulligan keep/mull, London bottoming, and Turn 1/2 / mana-sequencing land picks. Guide lookup: `-Dforge.deckGuidesDir` / `FORGE_DECK_GUIDES_DIR` / pref `DECK_GUIDES_DIR` → Forge `decks/` (symlinks OK) → `deck-guides/` → classpath. Logs in `USER_DIR/ai-logs/`. Package `forge.ai.deckguide`. Does not touch adventure saves or `starter_town.tmx`.
 
