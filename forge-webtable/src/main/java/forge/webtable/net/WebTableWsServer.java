@@ -58,7 +58,7 @@ public final class WebTableWsServer {
                         final ChannelPipeline p = ch.pipeline();
                         p.addLast(new HttpServerCodec());
                         p.addLast(new HttpObjectAggregator(65536));
-                        p.addLast(new WebSocketServerProtocolHandler("/ws", null, true));
+                        p.addLast(new WebSocketServerProtocolHandler("/ws", null, true, 65536, false, true) /* checkStartsWith: client URL is /ws?seat=<token> */);
                         p.addLast(new SeatHandler());
                     }
                 });
