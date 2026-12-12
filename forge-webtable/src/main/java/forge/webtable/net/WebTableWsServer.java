@@ -108,9 +108,7 @@ public final class WebTableWsServer {
                 hello.put("seatToken", seat.token);
                 hello.put("matchStarted", session.isMatchStarted());
                 ch.writeAndFlush(new TextWebSocketFrame(gson.toJson(hello)));
-                if (seat.gui != null) {
-                    seat.gui.publishState();
-                }
+                session.resync(seat);
             }
             super.userEventTriggered(ctx, evt);
         }
