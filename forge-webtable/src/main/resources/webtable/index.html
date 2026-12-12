@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Forge Web Tabletop</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">Forge</span>
+        <span class="brand-sub">Web Tabletop · Commander</span>
+      </div>
+      <div id="phase-pill" class="phase-pill">Lobby</div>
+    </header>
+
+    <section id="lobby" class="lobby">
+      <h1>1v1 Commander</h1>
+      <p class="lede">You vs Forge AI. Real rules, 40 life, command zone. Click to play — no drag required.</p>
+      <div class="lobby-grid">
+        <label>
+          Your deck
+          <select id="human-deck"></select>
+        </label>
+        <label>
+          AI deck
+          <select id="ai-deck"></select>
+        </label>
+      </div>
+      <button id="start-btn" class="cta" type="button">Start Match</button>
+      <p id="lobby-status" class="muted"></p>
+    </section>
+
+    <section id="table" class="table hidden">
+      <div class="opp zone-block" id="opp-zone"></div>
+
+      <div class="center-band">
+        <div id="stack" class="stack"></div>
+        <div id="prompt-banner" class="prompt-banner">
+          <div id="prompt-text" class="prompt-text">Waiting…</div>
+          <div id="prompt-actions" class="prompt-actions"></div>
+        </div>
+      </div>
+
+      <div class="you zone-block" id="you-zone"></div>
+
+      <div class="hand-rail">
+        <div id="hand" class="hand"></div>
+      </div>
+    </section>
+
+    <aside id="zoom" class="zoom hidden" aria-hidden="true">
+      <img id="zoom-img" alt="" />
+      <div id="zoom-name"></div>
+    </aside>
+
+    <details class="log-panel">
+      <summary>Action log</summary>
+      <pre id="action-log"></pre>
+    </details>
+  </div>
+  <script>
+    window.WEBTABLE_WS_PORT = 8766;
+  </script>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -37,6 +37,9 @@
 
 ## Log (newest first)
 
+### 2026-12-12 · Cursor (Web Tabletop 1v1 Commander prototype)
+- Opened PR into `feature/set-start` on branch `cursor/webtable-commander-20a5`: new Maven module `forge-webtable` — headless `IGuiGame`/`IGuiBase` host + JDK HTTP + Netty WebSocket, dark-table Chrome UI, 1v1 Commander (40 life, command zone). No Swing, no DeltaSync. Seat tokens ready for a later Tiny seat. Launch: `./forge-webtable/scripts/run-webtable.sh` → http://localhost:8765. Does not touch adventure saves or `starter_town.tmx`.
+
 ### 2026-12-11 · Cursor (deck-guide Prototype 1 merged + Windows build)
 - Merged **#87** into `feature/set-start` as `fd3e604fedb`. Prerelease tag **`forge-ai-deckguide-2026-12-11a`**: native desktop Forge zip (`Forge-AI-DeckGuide-2026-12-11a.zip`) with `Start Forge AI DeckGuide.bat` (console + optional `FORGE_DECK_GUIDES_DIR`). Not Adventure/BattlefieldLive.
 
