@@ -120,7 +120,17 @@
   function renderState(s) {
     state = s;
     if (!s || !s.ready) {
-      els.promptText.textContent = "Connecting to match…";
+      // Game view not open yet (pre-game): still show status and ANY pending prompt so it can't wedge.
+      els.phasePill.textContent = "Setting up…";
+      els.promptText.textContent = (s && s.status) || "Connecting to match…";
+      if (s && s.pendingPrompt) {
+        renderPromptActions(s);
+      } else {
+        els.promptActions.innerHTML = "";
+      }
+      if (s && s.actionLog) {
+        els.actionLog.textContent = s.actionLog.join("\n");
+      }
       return;
     }
     const phase = [s.phase, s.turn != null ? `Turn ${s.turn}` : null].filter(Boolean).join(" · ");
@@ -177,9 +187,22 @@
           });
         });
         if (pending.kind === "INPUT" && !(pending.options || []).length) {
-          const val = window.prompt(pending.message || "Enter value", pending.initial || "");
-          if (val != null) respondPrompt(pending.id, { value: val });
+          addInlineInput(pending, pending.initial || "", pending.numeric, (v) => respondPrompt(pending.id, { value: v }));
         }
+        return;
+      }
+      if ((pending.kind === "CHOICES" || pending.kind === "ENTITIES" || pending.kind === "ORDER")
+          && (pending.max != null && pending.max <= 0)) {
+        // Info-only (0..0 / reveal): nothing to pick, always give an OK button.
+        const info = document.createElement("div");
+        info.className = "choice-list";
+        (pending.choices || []).forEach((c) => {
+          const d = document.createElement("div");
+          d.textContent = c.label;
+          info.appendChild(d);
+        });
+        els.promptActions.appendChild(info);
+        addBtn("OK", true, () => respondPrompt(pending.id, { indices: [] }));
         return;
       }
       if (pending.kind === "CHOICES" || pending.kind === "ENTITIES" || pending.kind === "ORDER") {
@@ -212,18 +235,28 @@
         (pending.choices || []).forEach((c) => {
           addBtn(c.label, false, () => respondPrompt(pending.id, { index: c.index }));
         });
-        if (pending.optional) addBtn("None", false, () => respondPrompt(pending.id, { index: null }));
+        if (pending.optional || !(pending.choices || []).length) {
+          addBtn(pending.optional ? "None" : "OK", false, () => respondPrompt(pending.id, { index: null }));
+        }
         return;
       }
       if (pending.kind === "INTEGER") {
-        const val = window.prompt(pending.message || "Choose a number", String(pending.min ?? 0));
-        if (val != null) respondPrompt(pending.id, { value: parseInt(val, 10) });
+        addInlineInput(pending, String(pending.min ?? 0), true, (v) => {
+          const n = parseInt(v, 10);
+          respondPrompt(pending.id, { value: Number.isNaN(n) ? (pending.min ?? 0) : n });
+        });
         return;
       }
-      if (pending.kind === "MESSAGE" || pending.kind === "INFO") {
-        addBtn("OK", true, () => respondPrompt(pending.id, { value: true }));
-        return;
+      if (pending.kind === "ENTITY" || pending.kind === "ABILITY") {
+        // handled above; falls through only if no choices were provided
       }
+      // MESSAGE / INFO / DAMAGE_ASSIGN / GENERIC_AMOUNT / anything unknown: never leave without a button.
+      const list = pending.choices || [];
+      if (list.length) {
+        list.forEach((c) => addBtn(c.label, false, () => respondPrompt(pending.id, { index: c.index, value: c.index, indices: [c.index] })));
+      }
+      addBtn("OK", true, () => respondPrompt(pending.id, { value: true, indices: [] }));
+      return;
     }
 
     if (s.combatAttackers) {
@@ -241,6 +274,19 @@
     addBtn(s.button2 || "Cancel", !!s.button2Enabled, () => sendAction({ type: "action", action: "cancel" }));
   }
 
+  function addInlineInput(pending, initial, numeric, onSubmit) {
+    const wrap = document.createElement("div");
+    wrap.className = "choice-list";
+    const input = document.createElement("input");
+    input.type = numeric ? "number" : "text";
+    input.value = initial;
+    if (numeric && pending.min != null) input.min = pending.min;
+    if (numeric && pending.max != null && pending.max < 1000000) input.max = pending.max;
+    wrap.appendChild(input);
+    els.promptActions.appendChild(wrap);
+    addBtn("Submit", true, () => onSubmit(input.value));
+  }
+
   function addBtn(label, primary, onClick) {
     const b = document.createElement("button");
     b.type = "button";
@@ -253,6 +299,12 @@
 
   function respondPrompt(promptId, extra) {
     sendAction({ type: "promptResponse", promptId, ...extra });
+    if (state && state.pendingPrompt && state.pendingPrompt.id === promptId) {
+      state.pendingPrompt = null;
+      els.promptActions.innerHTML = "";
+    }
+    // Pull the next state/prompt promptly in case the engine does not push one right away.
+    setTimeout(() => sendAction({ type: "requestState" }), 400);
   }
 
   function sendAction(obj) {
@@ -280,11 +332,14 @@
       if (msg.type === "hello" && msg.seatToken) seatToken = msg.seatToken;
       if (msg.type === "state" || msg.ready != null) renderState(msg);
       if (msg.type === "prompt") {
-        if (state) {
-          state.pendingPrompt = msg;
-          renderPromptActions(state);
-          els.promptText.textContent = [msg.title, msg.message].filter(Boolean).join("\n");
-        }
+        // Never drop a prompt: pre-game prompts arrive before any game state exists.
+        if (!state) state = { ready: false };
+        state.pendingPrompt = msg;
+        renderPromptActions(state);
+        els.promptText.textContent = [msg.title, msg.message].filter(Boolean).join("\n");
+      }
+      if (msg.type === "hello" && msg.matchStarted === false) {
+        els.promptText.textContent = "Match is not running — go back to the lobby.";
       }
       if (msg.type === "error") els.lobbyStatus.textContent = msg.error;
     };
@@ -299,6 +354,18 @@
       const status = await fetch("/api/status").then((r) => r.json());
       if (status.wsPort) wsPort = status.wsPort;
     } catch (_) { /* keep default */ }
+    // Reconnect to an already-running match after a page reload instead of showing the lobby again.
+    try {
+      const status = await fetch("/api/status").then((r) => r.json());
+      if (status.matchStarted && status.seatToken) {
+        seatToken = status.seatToken;
+        els.lobby.classList.add("hidden");
+        els.table.classList.remove("hidden");
+        els.phasePill.textContent = "Reconnecting…";
+        els.promptText.textContent = "Reconnecting to running match…";
+        connectWs();
+      }
+    } catch (_) { /* fall through to lobby */ }
     const res = await fetch("/api/decks");
     const data = await res.json();
     const decks = data.decks || [];
@@ -334,7 +401,8 @@
       seatToken = data.seatToken;
       els.lobby.classList.add("hidden");
       els.table.classList.remove("hidden");
-      els.phasePill.textContent = "Match live";
+      els.phasePill.textContent = "Match starting…";
+      els.promptText.textContent = "Match starting — loading decks and dealing hands…";
       connectWs();
     } catch (e) {
       els.lobbyStatus.textContent = e.message || String(e);

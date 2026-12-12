@@ -54,6 +54,11 @@ public final class WebTableGuiGame extends AbstractGuiGame {
     private volatile Set<Integer> weaklySelectableIds = Set.of();
     private volatile String seatToken;
     private volatile PlayerView humanPlayer;
+    private volatile boolean matchStarted;
+
+    public void setMatchStarted(final boolean matchStarted) {
+        this.matchStarted = matchStarted;
+    }
 
     public WebTableGuiGame(final WebTableGuiBase guiBase) {
         this.guiBase = guiBase;
@@ -120,6 +125,11 @@ public final class WebTableGuiGame extends AbstractGuiGame {
         state.put("combatBlockers", isCombatDeclareBlockersInput());
         final PendingPrompt pending = prompts.getPending();
         state.put("pendingPrompt", pending == null ? null : pending.toClientMap());
+        state.put("matchStarted", matchStarted);
+        if (!Boolean.TRUE.equals(state.get("ready"))) {
+            state.put("status", pending != null ? "Waiting for your answer…"
+                    : "Setting up the match (loading decks, shuffling)…");
+        }
         state.put("actionLog", new ArrayList<>(actionLog.subList(Math.max(0, actionLog.size() - 80), actionLog.size())));
         return state;
     }
@@ -315,8 +325,45 @@ public final class WebTableGuiGame extends AbstractGuiGame {
     @Override
     public <T> List<T> getChoices(final String message, final int min, final int max, final List<T> choices,
                                   final List<T> selected, final FSerializableFunction<T, String> display) {
+        if (max <= 0) {
+            // Info-only "choice" (min/max 0 or -1, e.g. reveal / revealAISkipCards): nothing to pick,
+            // so never block the game thread (this stalled Match.startGame before the first state).
+            announce(message, choices, o -> display == null ? String.valueOf(o) : display.apply((T) o));
+            return new ArrayList<>();
+        }
         return prompts.askChoices(message, min, max, choices,
                 o -> display == null ? String.valueOf(o) : display.apply((T) o));
+    }
+
+    @Override
+    public <T> void reveal(final String message, final List<T> items) {
+        announce(message, items, String::valueOf);
+    }
+
+    /** Non-blocking: write an informational reveal into the action log / prompt banner and publish. */
+    @SuppressWarnings("unchecked")
+    private <T> void announce(final String message, final List<T> items,
+                              final java.util.function.Function<T, String> labeler) {
+        final StringBuilder sb = new StringBuilder(message == null ? "" : message);
+        if (items != null && !items.isEmpty()) {
+            final int limit = Math.min(items.size(), 40);
+            for (int i = 0; i < limit; i++) {
+                String label;
+                try {
+                    label = labeler.apply(items.get(i));
+                } catch (final Exception e) {
+                    label = String.valueOf(items.get(i));
+                }
+                sb.append("\n  - ").append(label);
+            }
+            if (items.size() > limit) {
+                sb.append("\n  … and ").append(items.size() - limit).append(" more");
+            }
+        }
+        if (sb.length() > 0) {
+            log(sb.toString());
+        }
+        publishState();
     }
 
     @Override

@@ -139,9 +139,17 @@ public final class WebTableSession {
         final List<RegisteredPlayer> players = new ArrayList<>();
         players.add(human);
         players.add(ai);
-        hostedMatch.startMatch(GameType.Commander, EnumSet.of(GameType.Commander), players,
-                ImmutableMap.of(human, humanGui));
+        // Mark started BEFORE the game thread runs so early pre-game prompts / reconnects see it.
         matchStarted = true;
+        humanGui.setMatchStarted(true);
+        try {
+            hostedMatch.startMatch(GameType.Commander, EnumSet.of(GameType.Commander), players,
+                    ImmutableMap.of(human, humanGui));
+        } catch (final RuntimeException e) {
+            matchStarted = false;
+            humanGui.setMatchStarted(false);
+            throw e;
+        }
 
         final Map<String, Object> result = new LinkedHashMap<>();
         result.put("ok", true);
@@ -199,10 +207,29 @@ public final class WebTableSession {
                 seat.broadcast(Map.of("type", "pong"));
                 return true;
             case "requestState":
-                seat.gui.publishState();
+                resync(seat);
                 return true;
             default:
                 return false;
+        }
+    }
+
+    /**
+     * Re-send the current state AND any active pending prompt to a seat's clients. Works even while
+     * the game view is still null (pre-game prompts such as reveals, coin flip, mulligan).
+     */
+    public void resync(final Seat seat) {
+        if (seat == null || seat.gui == null) {
+            return;
+        }
+        seat.gui.publishState();
+        final PendingPrompt pending = seat.gui.getPromptBridge().getPending();
+        if (pending != null && !pending.isDone()) {
+            final Map<String, Object> msg = new LinkedHashMap<>();
+            msg.put("type", "prompt");
+            msg.put("seatToken", seat.token);
+            msg.putAll(pending.toClientMap());
+            seat.broadcast(msg);
         }
     }
 
