@@ -1,6 +1,8 @@
 package forge.net;
 
+import forge.ai.deckguide.DeckGuidePaths;
 import forge.deck.Deck;
+import forge.deck.io.DeckSerializer;
 import forge.game.GameType;
 import forge.game.GameView;
 import forge.game.player.PlayerView;
@@ -17,6 +19,9 @@ import org.testng.Assert;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 /**
  * Phase 1 dedicated-server proof: two pure remote Join clients, no LOCAL host seat,
@@ -86,6 +91,13 @@ public class DedicatedServerIntegrationTest {
         Assert.assertEquals(twoVTwo.bindAddress(), "127.0.0.1");
         Assert.assertTrue(twoVTwo.bandwidthLogging());
         Assert.assertEquals(twoVTwo.format(), GameType.Commander);
+
+        final DedicatedServerConfig humanAi = DedicatedServerConfig.parse(new String[] {
+                "server", "--seats", "human,ai"
+        });
+        Assert.assertEquals(humanAi.seats().size(), 2);
+        Assert.assertEquals(humanAi.seats().get(0).kind, DedicatedServerConfig.SeatKind.HUMAN);
+        Assert.assertEquals(humanAi.seats().get(1).kind, DedicatedServerConfig.SeatKind.AI);
     }
 
     @Test
@@ -199,6 +211,94 @@ public class DedicatedServerIntegrationTest {
             Assert.assertNotEquals(slot.getType(), LobbySlotType.LOCAL,
                     "No LOCAL seat during dedicated play");
         }
+    }
+
+    @Test(timeOut = 180000, description = "human,ai dedicated 1v1: one Join client auto-starts vs AI")
+    public void humanVsAiJoinReadyAndStart() throws Exception {
+        final int port = PortAllocator.allocatePort();
+        final Deck humanDeck = TestDeckLoader.createMinimalDeck("Mountain", 10);
+        final Deck aiDeck = TestDeckLoader.createMinimalDeck("Forest", 10);
+
+        final Path aiDeckFile = Files.createTempFile("dedicated-ai-", ".dck");
+        DeckSerializer.writeDeck(aiDeck, aiDeckFile.toFile());
+        aiDeckFile.toFile().deleteOnExit();
+
+        dedicated = new DedicatedServer(new DedicatedServerConfig()
+                .seatsFromSpec("human,ai")
+                .bindAddress("127.0.0.1")
+                .port(port)
+                .format(GameType.Constructed)
+                .autoStart(true)
+                .addAiDeck(aiDeckFile)
+                .bandwidthLogging(true));
+        dedicated.start();
+        Assert.assertTrue(HostingServer.isHosting(), "Dedicated server should be hosting");
+
+        // Deck-guide runtime bridge must be applied for AI seats.
+        Assert.assertNotNull(System.getProperty(DeckGuidePaths.PROP_DECKS_DIR),
+                "DeckGuidePaths should receive DECK_BASE_DIR");
+        Assert.assertNotNull(System.getProperty(DeckGuidePaths.PROP_DECKGUIDE_USER_DIR),
+                "DeckGuidePaths should receive USER_DIR");
+
+        final ServerGameLobby lobby = dedicated.getLobby();
+        Assert.assertEquals(lobby.getSlot(0).getType(), LobbySlotType.OPEN, "Human seat waits for Join");
+        Assert.assertEquals(lobby.getSlot(1).getType(), LobbySlotType.AI, "AI seat preloaded");
+        Assert.assertTrue(lobby.getSlot(1).isReady(), "AI seat ready");
+        Assert.assertNotNull(lobby.getSlot(1).getDeck(), "AI seat has a deck");
+
+        clientA = new HeadlessNetworkClient("Steve", "127.0.0.1", port);
+        Assert.assertTrue(clientA.connect(30_000), "Human client should connect");
+        Thread.sleep(800);
+        offerDeckAndReady(clientA, humanDeck);
+
+        final long lobbyDeadline = System.currentTimeMillis() + 30_000;
+        while (System.currentTimeMillis() < lobbyDeadline) {
+            final LobbySlot human = lobby.getSlot(0);
+            if (human.getType() == LobbySlotType.REMOTE && human.isReady() && human.getDeck() != null) {
+                break;
+            }
+            Thread.sleep(200);
+        }
+        Assert.assertEquals(lobby.getSlot(0).getType(), LobbySlotType.REMOTE);
+        Assert.assertTrue(lobby.getSlot(0).isReady());
+
+        if (!lobby.isMatchActive() && dedicated.getHostedMatch() == null) {
+            Assert.assertTrue(dedicated.tryAutoStart("human-ai-nudge"),
+                    "Match should start with one ready human + AI");
+        }
+
+        final long startDeadline = System.currentTimeMillis() + 45_000;
+        while (System.currentTimeMillis() < startDeadline && dedicated.getHostedMatch() == null) {
+            Thread.sleep(200);
+        }
+        final HostedMatch match = dedicated.getHostedMatch();
+        Assert.assertNotNull(match, "HostedMatch should exist for human vs AI");
+        Assert.assertNotNull(match.getGame(), "Game should be live");
+        Assert.assertEquals(match.getGame().getPlayers().size(), 2);
+
+        Assert.assertTrue(clientA.waitForGameStart(60_000),
+                "Human should receive openView / full-state sync");
+        Assert.assertTrue(clientA.isOpenViewCalled()
+                        || clientA.getSetGameViewCount() > 0
+                        || clientA.getFullStateSyncsReceived() > 0,
+                "Human should receive full-state sync");
+
+        final long turnDeadline = System.currentTimeMillis() + 60_000;
+        GameView view = null;
+        while (System.currentTimeMillis() < turnDeadline) {
+            view = clientA.getGameView();
+            if (view != null && view.getPlayerTurn() != null && view.getPlayers() != null
+                    && view.getPlayers().size() == 2) {
+                break;
+            }
+            Thread.sleep(250);
+        }
+        Assert.assertNotNull(view, "Human should have a GameView");
+        Assert.assertEquals(view.getPlayers().size(), 2);
+        Assert.assertNotNull(view.getPlayerTurn(), "Turn/priority handoff should occur");
+        Assert.assertEquals(lobby.getSlot(1).getType(), LobbySlotType.AI,
+                "AI seat stays AI through match start");
+        Assert.assertNotEquals(lobby.getSlot(0).getType(), LobbySlotType.LOCAL);
     }
 
     private static void offerDeckAndReady(final HeadlessNetworkClient client, final Deck deck) {

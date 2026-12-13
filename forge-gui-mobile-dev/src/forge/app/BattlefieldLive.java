@@ -3719,6 +3719,21 @@ public final class BattlefieldLive {
         FModel.getPreferences().setPref(FPref.UI_ANTE, false);
         FModel.getPreferences().setPref(FPref.UI_ENABLE_ONLINE_IMAGE_FETCHER, true);
         FModel.getPreferences().setPref(FPref.UI_DISABLE_CARD_IMAGES, false);
+        // Deck-guide AI (#87): same path bridge as desktop/mobile so local AI seats load guides.
+        String guidesPref = "";
+        try {
+            guidesPref = FModel.getPreferences().getPref(FPref.DECK_GUIDES_DIR);
+        } catch (Throwable ignored) {
+            // Pref may be missing in isolated Battlefield user dirs.
+        }
+        try {
+            forge.ai.deckguide.DeckGuidePaths.applyRuntimeConfig(
+                    guidesPref,
+                    forge.localinstance.properties.ForgeConstants.DECK_BASE_DIR,
+                    forge.localinstance.properties.ForgeConstants.USER_DIR);
+        } catch (Throwable ignored) {
+            // Local AI still runs without guides if paths are unavailable.
+        }
     }
 
     /** Picker name for this window. Must run before Host bind / Join connect. */

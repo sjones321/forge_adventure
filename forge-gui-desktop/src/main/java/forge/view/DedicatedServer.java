@@ -240,10 +240,28 @@ public final class DedicatedServer implements AutoCloseable {
             }
         }
 
+        applyDeckGuideRuntimeConfig();
+
         log("Runtime ready — useDeltaSync={}, bandwidthLogging={}",
                 ProtocolGuiGame.useDeltaSync,
                 FModel.getNetPreferences().getPrefBoolean(
                         ForgeNetPreferences.FNetPref.NET_BANDWIDTH_LOGGING));
+    }
+
+    /** Bridge DECK_GUIDES_DIR / Forge decks into forge-ai so AI seats load Deck Guides. */
+    private void applyDeckGuideRuntimeConfig() {
+        String guidesPref = "";
+        try {
+            guidesPref = FModel.getPreferences().getPref(FPref.DECK_GUIDES_DIR);
+        } catch (final Exception ignored) {
+            // Preferences may be incomplete in some test bootstraps.
+        }
+        forge.ai.deckguide.DeckGuidePaths.applyRuntimeConfig(
+                guidesPref,
+                forge.localinstance.properties.ForgeConstants.DECK_BASE_DIR,
+                forge.localinstance.properties.ForgeConstants.USER_DIR);
+        log("Deck-guide paths applied (guidesPref blank={}, decksDir set)",
+                guidesPref == null || guidesPref.isBlank());
     }
 
     private void configureSeats() {

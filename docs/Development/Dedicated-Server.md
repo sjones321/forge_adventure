@@ -67,6 +67,21 @@ Helper scripts (from repo root):
 
 Local 1v1 vs AI on the Battlefield screen is unchanged.
 
+## Human vs Deck-Guide AI (`--seats human,ai`)
+
+Steve can play a functional 1v1 against the Deck-Guide AI (#87) through the dedicated server:
+
+```bash
+./start-dedicated-server.sh --seats human,ai --ai-deck /path/to/ai.dck
+# or set FORGE_SEATS=human,ai
+```
+
+1. Start the server with `--seats human,ai` (optional `--ai-deck` / commander precon fallback).
+2. One BattlefieldPrototype window: pick your deck → **Join** the server address.
+3. When that human is connected, decked, and ready, the server **auto-starts** (AI seat is already ready).
+
+Deck-guide paths are applied at dedicated-server startup via `DeckGuidePaths.applyRuntimeConfig` (same bridge as desktop GUI and Battlefield local AI): `-Dforge.deckGuidesDir` / `FORGE_DECK_GUIDES_DIR` / pref `DECK_GUIDES_DIR` → Forge `decks/` → `deck-guides/`.
+
 ## Seat / team model (ready for Phase 2)
 
 Phase 1 proves rock-solid **2 remote humans**. The lobby already accepts **2–4** seats with optional teams:
