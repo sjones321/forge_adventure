@@ -261,6 +261,10 @@ public final class ForgeConstants {
     public static final String USER_FORMATS_DIR           = USER_CUSTOM_DIR + "formats" + PATH_SEPARATOR;
     public static final String CUSTOM_STARTER_DECK_DIR    = USER_CUSTOM_DIR + "starterdecks" + PATH_SEPARATOR;
     public static final String USER_ADVENTURE_DIR         = USER_DIR + "adventure" + PATH_SEPARATOR;
+    /** User-editable markdown deck guides for Forge AI ({@code DeckGuide$...} / name match). Not adventure saves. */
+    public static final String USER_DECK_GUIDES_DIR       = USER_DIR + "deck-guides" + PATH_SEPARATOR;
+    /** Timestamped AI decision logs (deck guide, etc.). Not adventure saves. */
+    public static final String USER_AI_LOGS_DIR           = USER_DIR + "ai-logs" + PATH_SEPARATOR;
     public static final String DECK_DRAFT_DIR             = DECK_BASE_DIR + "draft" + PATH_SEPARATOR;
     public static final String DECK_WINSTON_DIR           = DECK_BASE_DIR + "winston" + PATH_SEPARATOR;
     public static final String DECK_SEALED_DIR            = DECK_BASE_DIR + "sealed" + PATH_SEPARATOR;

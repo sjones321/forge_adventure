@@ -272,6 +272,16 @@ public class Forge implements ApplicationListener {
                 safeToClose = false;
                 ImageKeys.setIsLibGDXPort(GuiBase.getInterface().isLibgdxPort());
                 FModel.initialize(getSplashScreen().getProgressBar(), null);
+                // Deck-guide AI path bridge for all mobile modes (not only Ascendant LLM).
+                String guidesPref = "";
+                try {
+                    guidesPref = FModel.getPreferences()
+                            .getPref(forge.localinstance.properties.ForgePreferences.FPref.DECK_GUIDES_DIR);
+                } catch (Exception ignored) {
+                    // ignore
+                }
+                forge.ai.deckguide.DeckGuidePaths.applyRuntimeConfig(
+                        guidesPref, ForgeConstants.DECK_BASE_DIR, ForgeConstants.USER_DIR);
 
                 getSplashScreen().getProgressBar().setDescription(getLocalizer().getMessage("lblLoadingFonts"));
                 FSkinFont.preloadAll(locale);
