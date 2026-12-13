@@ -6595,8 +6595,8 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
     }
 
     private float clampPickScroll(List<BattlefieldDecks.Choice> rows, float colW, float colH, float scroll) {
-        float max = Math.max(0f, columnContent(rows, colW) - Math.max(40f, colH - 54f));
-        return Math.max(0f, Math.min(max, scroll));
+        // Y-up: scroll 0 = first deck at the top; larger scroll moves content up (see BattlefieldLayout).
+        return BattlefieldLayout.clampPickColumnScroll(scroll, columnContent(rows, colW), colH);
     }
 
     private float columnContent(List<BattlefieldDecks.Choice> rows, float colW) {
@@ -6743,8 +6743,9 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
             float x, float listBottom, float colW, float listTop, List<float[]> hits) {
         List<float[]> laid = new ArrayList<>();
         float textW = Math.max(40f, colW - 28f);
-        float rowsTop = listTop - 54f;
-        float rowTop = rowsTop - scroll;
+        float rowsTop = listTop - BattlefieldLayout.PICK_COLUMN_TITLE;
+        // Y-up: larger scroll moves rows up so later decks enter from the bottom (not into empty space above).
+        float rowTop = rowsTop + scroll;
         for (int i = 0; i < rows.size(); i++) {
             BattlefieldDecks.Choice choice = rows.get(i);
             String label = choice == null || choice.label == null ? "" : choice.label;
@@ -6763,7 +6764,7 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
                     });
                 }
             }
-            rowTop = bottom - 8f;
+            rowTop = bottom - BattlefieldLayout.PICK_COLUMN_ROW_GAP;
         }
         return laid;
     }
@@ -6788,8 +6789,8 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
     private void drawColumnLabels(List<BattlefieldDecks.Choice> rows, float scroll,
             float x, float listBottom, float colW, float listTop) {
         float textW = Math.max(40f, colW - 28f);
-        float rowsTop = listTop - 54f;
-        float rowTop = rowsTop - scroll;
+        float rowsTop = listTop - BattlefieldLayout.PICK_COLUMN_TITLE;
+        float rowTop = rowsTop + scroll;
         batch.flush();
         Gdx.gl.glEnable(GL20.GL_SCISSOR_TEST);
         HdpiUtils.glScissor((int) x, (int) listBottom, (int) Math.max(1f, colW), (int) Math.max(1f, rowsTop - listBottom));
@@ -6802,7 +6803,7 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
                 stackFont.setColor(Color.WHITE);
                 stackFont.draw(batch, label, x + 14f, rowTop - 8f, textW, Align.left, true);
             }
-            rowTop = bottom - 8f;
+            rowTop = bottom - BattlefieldLayout.PICK_COLUMN_ROW_GAP;
         }
         batch.flush();
         Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);

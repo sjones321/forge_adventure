@@ -3344,6 +3344,51 @@ public final class BattlefieldLayout {
     }
 
     /**
+     * Title band under the deck-picker column top reserved for the You/Ash label.
+     * Matches {@code listTop - 54f} in {@code BattlefieldPrototype#layColumn}.
+     */
+    public static final float PICK_COLUMN_TITLE = 54f;
+    /** Gap between deck-picker rows. */
+    public static final float PICK_COLUMN_ROW_GAP = 8f;
+
+    /**
+     * Visible height of the deck-picker row stack inside a column of height {@code colH}.
+     */
+    public static float pickColumnViewHeight(float colH) {
+        return Math.max(40f, colH - PICK_COLUMN_TITLE);
+    }
+
+    /**
+     * Max scroll for a deck-picker column. {@code scroll} 0 keeps the first row at
+     * {@code rowsTop}; larger scroll moves content <em>up</em> (Y-up) so later decks
+     * enter from the bottom — same convention as {@link #choiceMaxScroll} and zone piles.
+     */
+    public static float pickColumnMaxScroll(float contentH, float colH) {
+        return Math.max(0f, Math.max(0f, contentH) - pickColumnViewHeight(colH));
+    }
+
+    public static float clampPickColumnScroll(float scroll, float contentH, float colH) {
+        float max = pickColumnMaxScroll(contentH, colH);
+        if (scroll < 0f) return 0f;
+        if (scroll > max) return max;
+        return scroll;
+    }
+
+    /**
+     * Top Y of row {@code index} (Y-up). {@code rowHeights[i]} is the height of row i;
+     * rows are stacked downward from {@code rowsTop + scroll}.
+     */
+    public static float pickColumnRowTop(float rowsTop, float scroll, float[] rowHeights, int index) {
+        float y = rowsTop + scroll;
+        if (rowHeights == null || index <= 0) return y;
+        int n = Math.min(index, rowHeights.length);
+        for (int i = 0; i < n; i++) {
+            y -= Math.max(0f, rowHeights[i]) + PICK_COLUMN_ROW_GAP;
+        }
+        return y;
+    }
+
+    /**
      * How far the type list can scroll. {@code scrollY} 0 is the first row at
      * the top of the list area. y is up, so a larger scrollY moves content up
      * and later rows into view.
