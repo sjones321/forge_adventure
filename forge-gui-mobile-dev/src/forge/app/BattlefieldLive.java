@@ -3,6 +3,7 @@ package forge.app;
 import forge.ai.ComputerUtilMana;
 import forge.card.mana.ManaAtom;
 import forge.card.mana.ManaCost;
+import forge.card.mana.ManaCostShard;
 import forge.deck.CardPool;
 import forge.deck.Deck;
 import forge.deck.DeckSection;
@@ -12,6 +13,7 @@ import forge.game.card.Card;
 import forge.game.card.CounterType;
 import forge.game.cost.Cost;
 import forge.game.cost.CostPartMana;
+import forge.game.cost.CostSacrifice;
 import forge.game.mana.Mana;
 import forge.game.player.Player;
 import forge.game.spellability.AbilityManaPart;
@@ -9311,6 +9313,8 @@ public final class BattlefieldLive {
     /**
      * One mask per mana he can spend: floating mana, plus one activation of each untapped source.
      * A source that can produce more than one color still counts as one mana of either color.
+     * Filter lands and signets ({@code {1}, {T}} or hybrid-cost two-mana) fold in when another
+     * free source can pay their cost without stealing an unrelated color.
      */
     private static List<Integer> spendableMana(Player you) {
         List<Integer> masks = new ArrayList<>();
@@ -9320,10 +9324,56 @@ public final class BattlefieldLive {
             int mask = mana.getColor() & 0xFF;
             masks.add(mask == 0 ? ManaAtom.COLORLESS : mask);
         }
+        List<BattlefieldManaPool.Filter> filters = new ArrayList<>();
         for (Card card : you.getCardsIn(ZoneType.Battlefield)) {
-            masks.addAll(sourceMana(card, you));
+            List<Integer> free = sourceMana(card, you);
+            masks.addAll(free);
+            BattlefieldManaPool.Filter filter = paidManaFilter(card, you, free);
+            if (filter != null) filters.add(filter);
         }
-        return masks;
+        return BattlefieldManaPool.withFilters(masks, filters);
+    }
+
+    /**
+     * Net-positive paid mana ability (Shadowblood Ridge, Signet, Graven Cairns).
+     * {@code free} is the 0-cost activation from the same card, dropped if the filter is used.
+     */
+    private static BattlefieldManaPool.Filter paidManaFilter(Card card, Player you, List<Integer> free) {
+        if (card == null) return null;
+        SpellAbility best = null;
+        int bestNet = 0;
+        for (SpellAbility ability : card.getManaAbilities()) {
+            if (ability == null || ability.getManaPart() == null) continue;
+            Cost cost = ability.getPayCosts();
+            if (cost == null || !cost.hasManaCost() || cost.hasSpecificCostType(CostSacrifice.class)) continue;
+            try {
+                ability.setActivatingPlayer(you);
+                if (!ability.canPlay()) continue;
+            } catch (RuntimeException skipped) {
+                continue;
+            }
+            int net = ComputerUtilMana.netManaFromAbility(ability);
+            if (net <= 0) continue;
+            if (best == null || net > bestNet) {
+                best = ability;
+                bestNet = net;
+            }
+        }
+        if (best == null) return null;
+        List<Integer> produced = activationMasks(best);
+        if (produced.isEmpty()) return null;
+        ManaCost mana = best.getPayCosts().getTotalMana();
+        if (mana == null || mana.isNoCost() || mana.countX() > 0) return null;
+        BattlefieldManaPool.Filter filter = new BattlefieldManaPool.Filter();
+        filter.produced = produced;
+        filter.generic = Math.max(0, mana.getGenericCost());
+        for (ManaCostShard shard : mana) {
+            if (shard == null || shard == ManaCostShard.X) return null;
+            int mask = shard.getColorMask() & 0xFF;
+            if (mask != 0 && !shard.isGeneric()) filter.colored.add(mask);
+        }
+        if (!free.isEmpty()) filter.dropFree = free.get(0);
+        return filter;
     }
 
     private static List<Integer> sourceMana(Card card, Player you) {

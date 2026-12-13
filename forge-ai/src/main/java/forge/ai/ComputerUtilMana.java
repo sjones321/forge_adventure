@@ -286,6 +286,12 @@ public class ComputerUtilMana {
         } else if (sa.hasParam("AIManaPref")) {
             manaSourceType = sa.getParam("AIManaPref");
         }
+        List<SpellAbility> ordered = Lists.newArrayList(maList);
+        // Pay with tap-for-mana / other free sources first. Filter lands and signets
+        // ({1}, {T}: Add two) are used only when those do not cover the shard.
+        ordered.sort((a, b) -> Boolean.compare(hasPaidManaCost(a), hasPaidManaCost(b)));
+        maList = ordered;
+
         if (manaSourceType != "") {
             List<SpellAbility> filteredList = Lists.newArrayList(maList);
             switch (manaSourceType) {
@@ -761,6 +767,18 @@ public class ComputerUtilMana {
                     }
                 }
 
+                // Filter lands / signets cost mana to activate. Reserve other free sources
+                // for that {1} (or hybrid) so test-mode does not treat the filter as free.
+                if (hasPaidManaCost(saPayment)
+                        && !reserveSourcesForManaCost(sourcesForShards, saPayment, paymentList, ai)) {
+                    paymentList.remove(saPayment);
+                    if (saPayment.getPayCosts().hasTapCost()) {
+                        AiCardMemory.forgetCard(ai, saPayment.getHostCard(), MemorySet.PAYS_TAP_COST);
+                    }
+                    saExcludeList.add(saPayment);
+                    continue;
+                }
+
                 String manaProduced = predictMana(saPayment, ai, toPay);
                 payMultipleMana(cost, manaProduced, ai);
 
@@ -770,6 +788,11 @@ public class ComputerUtilMana {
                 final CostPayment pay = new CostPayment(saPayment.getPayCosts(), saPayment);
                 if (!pay.payComputerCosts(new AiCostDecision(ai, saPayment, effect, true))) {
                     saList.remove(saPayment);
+                    paymentList.remove(saPayment);
+                    if (saPayment.getPayCosts().hasTapCost()) {
+                        AiCardMemory.forgetCard(ai, saPayment.getHostCard(), MemorySet.PAYS_TAP_COST);
+                    }
+                    saExcludeList.add(saPayment);
                     continue;
                 }
 
@@ -1675,10 +1698,17 @@ public class ComputerUtilMana {
     public static List<SpellAbility> getAIPlayableMana(Card c) {
         final List<SpellAbility> res = new ArrayList<>();
         for (final SpellAbility a : c.getManaAbilities()) {
-            // if a mana ability has a mana cost the AI will miscalculate
-            // if there is a parent ability the AI can't use it
+            // Skip non-mana APIs and sacrifice outlets (Black Lotus, eggs) — those still
+            // miscalculate. Net-positive paid abilities (filter lands, signets) are included;
+            // payManaCost reserves other sources for their mana cost in test mode.
             final Cost cost = a.getPayCosts();
-            if (cost.hasManaCost() || (a.getApi() != ApiType.Mana && a.getApi() != ApiType.ManaReflected)) {
+            if (a.getApi() != ApiType.Mana && a.getApi() != ApiType.ManaReflected) {
+                continue;
+            }
+            if (cost.hasSpecificCostType(CostSacrifice.class)) {
+                continue;
+            }
+            if (cost.hasManaCost() && netManaFromAbility(a) <= 0) {
                 continue;
             }
 
@@ -1695,6 +1725,139 @@ public class ComputerUtilMana {
             }
         }
         return res;
+    }
+
+    private static boolean hasPaidManaCost(SpellAbility ma) {
+        return ma != null && ma.getPayCosts() != null && ma.getPayCosts().hasManaCost();
+    }
+
+    /** Produced mana minus the ability's mana cost (filter/signet net +1). */
+    public static int netManaFromAbility(SpellAbility a) {
+        if (a == null || a.getManaPart() == null) {
+            return 0;
+        }
+        AbilityManaPart part = a.getManaPart();
+        int amount = 1;
+        if (a.hasParam("Amount")) {
+            try {
+                amount = Math.max(0, AbilityUtils.calculateAmount(a.getHostCard(), a.getParam("Amount"), a));
+            } catch (RuntimeException ignored) {
+                amount = 1;
+            }
+        }
+        int perActivation;
+        if (part.isComboMana() || part.isAnyMana() || part.isSpecialMana()) {
+            perActivation = 1;
+        } else {
+            String produced = part.getOrigProduced();
+            if (produced == null || produced.isBlank()) {
+                return 0;
+            }
+            int n = 0;
+            for (String token : produced.split(" ")) {
+                if (!token.isEmpty() && !"Combo".equalsIgnoreCase(token)) {
+                    n++;
+                }
+            }
+            perActivation = Math.max(1, n);
+        }
+        int costCmc = 0;
+        if (hasPaidManaCost(a)) {
+            ManaCost mana = a.getPayCosts().getTotalMana();
+            if (mana != null && !mana.isNoCost()) {
+                costCmc = mana.getCMC();
+            }
+        }
+        return perActivation * amount - costCmc;
+    }
+
+    /**
+     * In test-mode payment, consume other 0-cost mana sources to cover a filter/signet
+     * activation cost so Auto does not claim an unpayable plan.
+     */
+    private static boolean reserveSourcesForManaCost(ListMultimap<ManaCostShard, SpellAbility> sourcesForShards,
+            SpellAbility saPayment, List<SpellAbility> paymentList, Player ai) {
+        Cost cost = saPayment.getPayCosts();
+        if (cost == null || !cost.hasManaCost()) {
+            return true;
+        }
+        ManaCost mana = cost.getTotalMana();
+        if (mana == null || mana.isZero()) {
+            return true;
+        }
+        if (mana.countX() > 0) {
+            return false;
+        }
+        Card exclude = saPayment.getHostCard();
+        List<SpellAbility> picks = new ArrayList<>();
+        Set<Card> usedHosts = new HashSet<>();
+        if (exclude != null) {
+            usedHosts.add(exclude);
+        }
+        for (ManaCostShard shard : mana) {
+            if (shard == ManaCostShard.X) {
+                return false;
+            }
+            SpellAbility pick = pickFreeSourceForShard(sourcesForShards, shard, usedHosts, ai, picks);
+            if (pick == null) {
+                return false;
+            }
+            picks.add(pick);
+            if (pick.getHostCard() != null) {
+                usedHosts.add(pick.getHostCard());
+            }
+        }
+        for (int i = 0; i < mana.getGenericCost(); i++) {
+            SpellAbility pick = pickFreeSourceForShard(sourcesForShards, ManaCostShard.GENERIC, usedHosts, ai, picks);
+            if (pick == null) {
+                return false;
+            }
+            picks.add(pick);
+            if (pick.getHostCard() != null) {
+                usedHosts.add(pick.getHostCard());
+            }
+        }
+        for (SpellAbility pick : picks) {
+            paymentList.add(pick);
+            if (pick.getPayCosts() != null && pick.getPayCosts().hasTapCost()) {
+                AiCardMemory.rememberCard(ai, pick.getHostCard(), MemorySet.PAYS_TAP_COST);
+            }
+            sourcesForShards.values().removeIf(CardTraitPredicates.isHostCard(pick.getHostCard()));
+        }
+        return true;
+    }
+
+    private static SpellAbility pickFreeSourceForShard(ListMultimap<ManaCostShard, SpellAbility> sourcesForShards,
+            ManaCostShard need, Set<Card> usedHosts, Player ai, List<SpellAbility> already) {
+        LinkedHashSet<SpellAbility> seen = new LinkedHashSet<>();
+        Collection<SpellAbility> preferred = sourcesForShards.get(need);
+        if (preferred != null) {
+            seen.addAll(preferred);
+        }
+        if (need == null || need.isGeneric() || need == ManaCostShard.COLORLESS) {
+            seen.addAll(sourcesForShards.values());
+        }
+        for (SpellAbility ma : seen) {
+            if (ma == null || already.contains(ma) || hasPaidManaCost(ma)) {
+                continue;
+            }
+            Card host = ma.getHostCard();
+            if (host == null || usedHosts.contains(host)) {
+                continue;
+            }
+            Cost c = ma.getPayCosts();
+            if (c != null && c.hasTapCost() && AiCardMemory.isRememberedCard(ai, host, MemorySet.PAYS_TAP_COST)) {
+                continue;
+            }
+            if (need != null && !need.isGeneric() && need != ManaCostShard.COLORLESS) {
+                if (!canPayShardWithSpellAbility(need, ai, ma, ma, new ManaCostBeingPaid(ManaCost.ZERO),
+                        false, Maps.newHashMap())) {
+                    continue;
+                }
+            }
+            return ma;
+        }
+        return null;
     }
 
     /**
