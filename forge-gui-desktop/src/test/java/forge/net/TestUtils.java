@@ -93,9 +93,17 @@ public final class TestUtils {
         boolean useStable = !"production".equalsIgnoreCase(System.getProperty("forge.checksum.mode"));
         NetworkChecksumUtil.setStableChecksum(useStable);
 
-        // Delta sync enabled by default in tests; use -Dforge.deltasync=false to disable
-        String deltaSyncProp = System.getProperty("forge.deltasync");
-        RemoteClientGuiGame.useDeltaSync = !"false".equalsIgnoreCase(deltaSyncProp);
+        // Prefer -Dforge.useDeltaSync; fall back to legacy -Dforge.deltasync.
+        // When unset, existing network harnesses keep delta sync on (historical default).
+        String useDelta = System.getProperty("forge.useDeltaSync");
+        if (useDelta == null || useDelta.isBlank()) {
+            useDelta = System.getProperty("forge.deltasync");
+        }
+        if (useDelta == null || useDelta.isBlank()) {
+            RemoteClientGuiGame.useDeltaSync = true;
+        } else {
+            RemoteClientGuiGame.useDeltaSync = !"false".equalsIgnoreCase(useDelta.trim());
+        }
 
         IHasForgeLog.netLog.info("[TestConfig] checksum={}, deltasync={}",
                 useStable ? "stable" : "sampled",

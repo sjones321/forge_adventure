@@ -73,11 +73,12 @@ public class HeadlessStartupTest {
 
     /**
      * The whole of {@code Main}'s startup — including {@code GuiBase.setInterface(new GuiDesktop())},
-     * which is where the original bug struck — must survive with no display. {@code server} is used
-     * because it is the one console mode that returns without loading the card database.
+     * which is where the original bug struck — must survive with no display. {@code server --help}
+     * is used because it prints the dedicated-server banner and returns without loading the card
+     * database or binding a listen port.
      */
     public void mainStartsHeadless() throws Exception {
-        ProbeResult result = runInThrowawayHome(Main.class.getName(), List.of(), "server");
+        ProbeResult result = runInThrowawayHome(Main.class.getName(), List.of(), "server", "--help");
         assertEquals("Main failed to start headless, output was:\n" + result.output, 0, result.exitCode);
         assertFalse("Main hit a display dependency during startup:\n" + result.output,
                 result.output.contains("HeadlessException"));
@@ -305,8 +306,8 @@ public class HeadlessStartupTest {
         public static void main(final String[] args) {
             Runtime.getRuntime().addShutdownHook(new Thread(() ->
                     System.out.println("java.awt.headless=" + System.getProperty("java.awt.headless"))));
-            // "server" returns immediately; every other console mode loads the card database first.
-            Main.main(new String[] {"server"});
+            // "server --help" returns immediately; a live listen would hang the probe.
+            Main.main(new String[] {"server", "--help"});
         }
     }
 

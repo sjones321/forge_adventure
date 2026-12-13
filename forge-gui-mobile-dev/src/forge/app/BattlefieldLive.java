@@ -3696,6 +3696,8 @@ public final class BattlefieldLive {
     private static void ensureForge() {
         installBase();
         forge.ai.AiDecisionLog.setEnabled(true);
+        // Dedicated / Join play defaults to full-state sync; override with -Dforge.useDeltaSync=true.
+        forge.gamemodes.net.ProtocolGuiGame.applyUseDeltaSyncProperty(false);
         if (forge.StaticData.instance() == null) {
             FModel.initialize(null, prefs -> {
                 prefs.setPref(FPref.LOAD_CARD_SCRIPTS_LAZILY, false);
@@ -4507,8 +4509,9 @@ public final class BattlefieldLive {
             noteFailure("format", new IllegalStateException(rules));
         }
         boolean seated = me >= 0 && shown.isBlank() && !failed;
+        // Works for player-hosted lobbies and the dedicated headless server (auto-start).
         String title = !shown.isBlank() ? shown
-                : seated ? "Connected. Waiting for the host to start."
+                : seated ? "Connected. Waiting for the match to start."
                 : "Connecting to " + address;
         if (!lobbyLive(gen)) return;
         status = title;

@@ -55,6 +55,23 @@ public class ProtocolGuiGame extends NetworkGuiGame implements IHasForgeLog {
     // New objects are sent with full property data, existing objects only send changed properties
     public static boolean useDeltaSync = true;
 
+    /**
+     * Apply {@code -Dforge.useDeltaSync} (preferred) or legacy {@code -Dforge.deltasync}.
+     * When neither property is set, {@code defaultWhenUnset} is used.
+     * Dedicated server and Battlefield Join default to full-state ({@code false}).
+     */
+    public static void applyUseDeltaSyncProperty(final boolean defaultWhenUnset) {
+        String prop = System.getProperty("forge.useDeltaSync");
+        if (prop == null || prop.isBlank()) {
+            prop = System.getProperty("forge.deltasync");
+        }
+        if (prop == null || prop.isBlank()) {
+            useDeltaSync = defaultWhenUnset;
+        } else {
+            useDeltaSync = !"false".equalsIgnoreCase(prop.trim());
+        }
+    }
+
     private final GameProtocolSender sender;
     private final DeltaSyncManager syncManager;
 

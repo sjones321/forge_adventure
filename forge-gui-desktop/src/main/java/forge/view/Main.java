@@ -109,7 +109,8 @@ public final class Main {
                 break;
 
             case "server":
-                System.out.println("Dedicated server mode.\nNot implemented.");
+                // Blocks until shutdown for a live listen loop; --help returns immediately.
+                DedicatedServer.run(args);
                 break;
 
             default:
