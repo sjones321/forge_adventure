@@ -28,6 +28,7 @@ import forge.game.GameView;
 import forge.game.combat.Combat;
 import forge.game.combat.CombatUtil;
 import forge.game.combat.CombatView;
+import forge.ImageKeys;
 import forge.StaticData;
 import forge.card.CardType;
 import forge.card.CardTypeView;
@@ -2317,6 +2318,7 @@ public final class BattlefieldLive {
             }
             face.tapped = card.isTapped();
             face.token = card.isToken();
+            face.imageKey = imageKeyOf(card);
             face.sick = card.isSick();
             face.attacking = card.isAttacking();
             face.blocking = card.isBlocking();
@@ -2341,6 +2343,10 @@ public final class BattlefieldLive {
                     fillPrinted(face);
                 }
                 face.keywords = iconWords(state);
+                if (state.getType() != null) {
+                    String type = state.getType().toString();
+                    face.typeLine = type == null ? "" : type;
+                }
             }
             try {
                 face.commander = card.isCommander();
@@ -2404,16 +2410,23 @@ public final class BattlefieldLive {
         for (Face face : faces) {
             if (face == null || !face.faceUp) continue;
             if (face.name == null || face.name.isBlank()) continue;
-            if (face.token) BattlefieldPics.wantToken(face.name, tokenImageKey(face));
+            if (face.token) BattlefieldPics.wantToken(face.name, face.imageKey, face.typeLine);
             else BattlefieldPics.want(face.name);
         }
     }
 
-    private static String tokenImageKey(Face face) {
-        if (face == null || face.view == null) return null;
+    private static String imageKeyOf(CardView card) {
+        if (card == null) return null;
         try {
-            CardView.CardStateView state = face.view.getCurrentState();
-            return state == null ? null : state.getImageKey();
+            CardView.CardStateView state = card.getCurrentState();
+            if (state == null) return null;
+            String key = state.getImageKey();
+            if (key == null || key.isBlank()
+                    || ImageKeys.getTokenKey(ImageKeys.HIDDEN_CARD).equalsIgnoreCase(key)) {
+                String tracked = state.getTrackableImageKey();
+                if (tracked != null && !tracked.isBlank()) return tracked;
+            }
+            return key;
         } catch (RuntimeException ignored) {
             return null;
         }
@@ -7967,6 +7980,8 @@ public final class BattlefieldLive {
     static final class Face {
         CardView view;
         String name = "";
+        String imageKey = "";
+        String typeLine = "";
         boolean faceUp, faceDown, hiddenBack, foretold, tapped, token, sick, attacking, blocking, battlefield, marked, playable;
         /** Attackers this card is assigned to block. Empty until Forge records the block. */
         int[] blockAttackerIds = new int[0];
