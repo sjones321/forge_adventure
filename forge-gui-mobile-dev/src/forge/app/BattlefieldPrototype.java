@@ -388,7 +388,8 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
     /** Menu under the log tabs. Esc stays Cancel while a spell, choice, or target is in progress. */
     private boolean optionsOpen;
     private String optionsNote =
-            "Save writes this Forge match into the duel folder. Quit closes the window.";
+            "Save writes this Forge match into the duel folder. Quit closes the window. "
+                    + "F flips which board is big. O opens the opponent on a second window.";
     /** Deck lists before the duel. Start leaves this and opens the match. */
     private boolean picking = true;
     /** Host or Join. The board replaces this only after the match picture is ready. */
@@ -457,7 +458,14 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
     private static final float OPT_BTN_W = 132f;
     private static final float OPT_BTN_H = 32f;
     private static final float OPT_PANEL_W = 360f;
-    private static final float OPT_PANEL_H = 248f;
+    private static final float OPT_PANEL_H = 340f;
+    /** Single-window: his board is the large half. Flip toggles this. */
+    private boolean youBoardBig = true;
+    /** Pop-out opponent seats (index 0 = 1v1 foe). Later Commander can fill 1–2. */
+    private final OpponentBoardWindow[] opponentWindows =
+            new OpponentBoardWindow[OpponentBoardWindow.MAX_OPPONENT_WINDOWS];
+    /** True while the opponent pop-out is driving pointer / layout. */
+    private boolean paintingOpponentWindow;
     /** Right-click adds the oracle panel. Left-click is the picture only. */
     private boolean zoomPanel;
     private Perm zoomPerm;
@@ -667,6 +675,8 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
                 }
                 if (keycode == Input.Keys.R) { resetAll(); return true; }
                 if (keycode == Input.Keys.N) { newTurn(); return true; }
+                if (keycode == Input.Keys.F) { flipBoardFocus(); return true; }
+                if (keycode == Input.Keys.O) { toggleOpponentWindow(0); return true; }
                 if (keycode == Input.Keys.NUM_1 || keycode == Input.Keys.NUMPAD_1) { yourAttack(); return true; }
                 if (keycode == Input.Keys.NUM_2 || keycode == Input.Keys.NUMPAD_2) { theirAttack(); return true; }
                 if (keycode == Input.Keys.ENTER) {
@@ -2289,20 +2299,28 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         float w = Gdx.graphics.getWidth();
         float h = Gdx.graphics.getHeight();
         if (w < 1f || h < 1f) return;
-        placeRow(w, h, false, BattlefieldLayout.Row.LAND);
-        placeRow(w, h, false, BattlefieldLayout.Row.TOKEN);
-        placeRow(w, h, false, BattlefieldLayout.Row.PLANESWALKER);
-        placeRow(w, h, false, BattlefieldLayout.Row.BATTLE);
-        placeRow(w, h, false, BattlefieldLayout.Row.ENCHANTMENT);
-        placeRow(w, h, false, BattlefieldLayout.Row.OTHER);
-        placeRow(w, h, false, BattlefieldLayout.Row.CREATURE);
-        placeRow(w, h, true, BattlefieldLayout.Row.LAND);
-        placeRow(w, h, true, BattlefieldLayout.Row.TOKEN);
-        placeRow(w, h, true, BattlefieldLayout.Row.PLANESWALKER);
-        placeRow(w, h, true, BattlefieldLayout.Row.BATTLE);
-        placeRow(w, h, true, BattlefieldLayout.Row.ENCHANTMENT);
-        placeRow(w, h, true, BattlefieldLayout.Row.OTHER);
-        placeRow(w, h, true, BattlefieldLayout.Row.CREATURE);
+        applyBoardFocusForThisWindow();
+        BattlefieldLayout.Side solo = BattlefieldLayout.soloSide();
+        boolean placeOpp = solo == null || solo == BattlefieldLayout.Side.OPPONENT;
+        boolean placeYou = solo == null || solo == BattlefieldLayout.Side.YOU;
+        if (placeOpp) {
+            placeRow(w, h, false, BattlefieldLayout.Row.LAND);
+            placeRow(w, h, false, BattlefieldLayout.Row.TOKEN);
+            placeRow(w, h, false, BattlefieldLayout.Row.PLANESWALKER);
+            placeRow(w, h, false, BattlefieldLayout.Row.BATTLE);
+            placeRow(w, h, false, BattlefieldLayout.Row.ENCHANTMENT);
+            placeRow(w, h, false, BattlefieldLayout.Row.OTHER);
+            placeRow(w, h, false, BattlefieldLayout.Row.CREATURE);
+        }
+        if (placeYou) {
+            placeRow(w, h, true, BattlefieldLayout.Row.LAND);
+            placeRow(w, h, true, BattlefieldLayout.Row.TOKEN);
+            placeRow(w, h, true, BattlefieldLayout.Row.PLANESWALKER);
+            placeRow(w, h, true, BattlefieldLayout.Row.BATTLE);
+            placeRow(w, h, true, BattlefieldLayout.Row.ENCHANTMENT);
+            placeRow(w, h, true, BattlefieldLayout.Row.OTHER);
+            placeRow(w, h, true, BattlefieldLayout.Row.CREATURE);
+        }
         tuckAttachedAuras();
         layoutEmblems(w, h);
         for (Perm p : board) {
@@ -2404,9 +2422,11 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
             return;
         }
         if (which == BattlefieldLayout.Row.ENCHANTMENT || which == BattlefieldLayout.Row.OTHER) {
-            BattlefieldLayout.FieldBox pocket = BattlefieldLayout.aePocket(
-                    w, h, side, lifeRightOccupied(w, h, you));
+            float[] landLane = landLaneEdges(w, h, you);
+            int landPiles = landPileCount(you);
             int n = piles.size();
+            BattlefieldLayout.FieldBox pocket = BattlefieldLayout.aePocket(
+                    w, h, side, lifeRightOccupied(w, h, you), n, landPiles, landLane[0], landLane[1]);
             for (int g = 0; g < n; g++) {
                 List<Perm> pile = piles.get(g);
                 boolean tapped = pile.get(0).tapped;
@@ -3910,10 +3930,13 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
     private Perm hitBoard(float x, float y) {
         float sh = Gdx.graphics.getHeight();
         float pad = 0.01f * sh;
+        BattlefieldLayout.Side solo = BattlefieldLayout.soloSide();
         Perm sliver = null;
         int sliverIndex = Integer.MAX_VALUE;
         for (Perm p : board) {
             if (!p.alive || !p.tucked || p.auraHost == null || !p.auraHost.alive) continue;
+            if (solo == BattlefieldLayout.Side.YOU && !p.you) continue;
+            if (solo == BattlefieldLayout.Side.OPPONENT && p.you) continue;
             HandLayout.Pose title = BattlefieldLayout.auraTitleSliver(restingPose(p), p.tuckPeek);
             if (!HandLayout.pointHitsPose(title, x, y, 0f)) continue;
             if (p.tuckIndex < sliverIndex) {
@@ -3928,6 +3951,8 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         for (int i = board.size() - 1; i >= 0; i--) {
             Perm p = board.get(i);
             if (!p.alive || p.tucked || hidePermForTravel(p)) continue;
+            if (solo == BattlefieldLayout.Side.YOU && !p.you) continue;
+            if (solo == BattlefieldLayout.Side.OPPONENT && p.you) continue;
             boolean hit = p.token
                     ? tokenHits(restingPose(p), x, y, pad)
                     : HandLayout.pointHitsPose(restingPose(p), x, y, pad);
@@ -5275,6 +5300,9 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         List<HandCard> cards = live();
         boolean willCast = draggingHand && !dragInHand && pressHand >= 0 && pressHand < cards.size()
                 && cards.get(pressHand).cy > HandLayout.castLineY(h);
+        BattlefieldLayout.Side solo = BattlefieldLayout.soloSide();
+        boolean showYou = solo == null || solo == BattlefieldLayout.Side.YOU;
+        boolean showOpp = solo == null || solo == BattlefieldLayout.Side.OPPONENT;
         BattlefieldLayout.PlayerCluster youCluster = BattlefieldLayout.clusterAt(
                 w, h, BattlefieldLayout.StripOwner.YOU, youDx, youDy);
         BattlefieldLayout.PlayerCluster enemyCluster = BattlefieldLayout.clusterAt(
@@ -5283,19 +5311,25 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
 
         shapes.begin(ShapeRenderer.ShapeType.Filled);
         float split = BattlefieldLayout.dividerY(h);
-        fillHalf(0f, split, BattlefieldLayout.yourBattlefieldTheme());
-        fillHalf(split, h - split, BattlefieldLayout.scriptedEnemyTheme());
-        shapes.setColor(0.93f, 0.86f, 0.55f, 1f);
-        shapes.rect(0f, split - 3f, w, 6f);
-        shapes.setColor(willCast ? LINE_HOT : LINE_DIM);
-        shapes.rect(0, HandLayout.castLineY(h) - 2f, w, 4f);
-        drawCommandCastLine();
-        drawClusterShapes(youCluster, shockHoverYou || shockLockYou || playerTargetHot(true));
-        drawClusterShapes(enemyCluster, shockHoverThem || shockLockThem || playerTargetHot(false));
+        if (showYou) fillHalf(0f, split, BattlefieldLayout.yourBattlefieldTheme());
+        if (showOpp) fillHalf(split, h - split, BattlefieldLayout.scriptedEnemyTheme());
+        if (showYou && showOpp) {
+            shapes.setColor(0.93f, 0.86f, 0.55f, 1f);
+            shapes.rect(0f, split - 3f, w, 6f);
+        }
+        if (showYou) {
+            shapes.setColor(willCast ? LINE_HOT : LINE_DIM);
+            shapes.rect(0, HandLayout.castLineY(h) - 2f, w, 4f);
+            drawCommandCastLine();
+            drawClusterShapes(youCluster, shockHoverYou || shockLockYou || playerTargetHot(true));
+            drawPoisonDrop(youCluster);
+            drawActionShapes(youCluster);
+        }
+        if (showOpp) {
+            drawClusterShapes(enemyCluster, shockHoverThem || shockLockThem || playerTargetHot(false));
+            drawPoisonDrop(enemyCluster);
+        }
         drawCommandShapes();
-        drawPoisonDrop(youCluster);
-        drawPoisonDrop(enemyCluster);
-        drawActionShapes(youCluster);
         for (UiButton b : buttons) drawBadge(b, new Color(0.16f, 0.18f, 0.22f, 0.92f));
         stripHover = BattlefieldLayout.phaseIndexAt(w, h, mx, my, youDx, youDy, enemyDx, enemyDy);
         drawPhaseStripShapes(w, h);
@@ -5343,33 +5377,39 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         shapes.end();
 
         batch.begin();
-        drawSide(false);
-        drawSide(true);
+        if (showOpp) drawSide(false);
+        if (showYou) drawSide(true);
         font.setColor(Color.WHITE);
         big.setColor(Color.WHITE);
-        drawActionLabels(youCluster);
-        drawZoneIcon(graveIcon, youCluster.grave);
-        drawZoneIcon(graveIcon, enemyCluster.grave);
-        drawZoneIcon(exileIcon, youCluster.exile);
-        drawZoneIcon(exileIcon, enemyCluster.exile);
-        drawExileTiles(youCluster, true);
-        drawExileTiles(enemyCluster, false);
-        drawCustomSleeve(youCluster);
-        drawRevealedTop(youCluster);
-        drawZoneCount(youCluster);
-        drawZoneCount(enemyCluster);
+        if (showYou) {
+            drawActionLabels(youCluster);
+            drawZoneIcon(graveIcon, youCluster.grave);
+            drawZoneIcon(exileIcon, youCluster.exile);
+            drawExileTiles(youCluster, true);
+            drawCustomSleeve(youCluster);
+            drawRevealedTop(youCluster);
+            drawZoneCount(youCluster);
+        }
+        if (showOpp) {
+            drawZoneIcon(graveIcon, enemyCluster.grave);
+            drawZoneIcon(exileIcon, enemyCluster.exile);
+            drawExileTiles(enemyCluster, false);
+            drawZoneCount(enemyCluster);
+        }
         drawHandCounts(youCluster, enemyCluster);
         drawPhaseStripText(w, h);
-        if (!(liveReady() && live.pickSheetOpen())) {
+        if (showYou && !(liveReady() && live.pickSheetOpen())) {
             drawHandFan(cards, willCast);
         }
-        List<HandCard> ghostCards = liveGhosts();
-        drawGhostFan(ghostCards);
-        if (liveMode) drawSideLog(w, h);
+        if (showYou) {
+            List<HandCard> ghostCards = liveGhosts();
+            drawGhostFan(ghostCards);
+        }
+        if (liveMode && showYou) drawSideLog(w, h);
         drawExilePreview(w, h);
         drawBoardPreview(w, h);
-        drawLife(youCluster, nameInitial(youName, "Y"), yourLife, youName);
-        drawLife(enemyCluster, nameInitial(themName, "E"), theirLife, themName);
+        if (showYou) drawLife(youCluster, nameInitial(youName, "Y"), yourLife, youName);
+        if (showOpp) drawLife(enemyCluster, nameInitial(themName, "E"), theirLife, themName);
         drawCommandCards();
         drawDraggedCommand(w, h);
         drawCommandPreview(w, h);
@@ -5497,6 +5537,15 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         float cx = left + 16f + rowW / 2f;
         float cy = save[1] + save[3] / 2f + 8f + rowH / 2f;
         return new float[] { cx, cy, rowW, rowH };
+    }
+
+    /** Board layout rows above Change decks: Flip (0) and Opponent window (1). */
+    private float[] optBoardRow(float w, float h, int index) {
+        float[] change = optChange(w, h);
+        float rowH = 32f;
+        float gap = 8f;
+        float cy = change[1] + change[3] / 2f + gap + rowH / 2f + index * (rowH + gap);
+        return new float[] { change[0], cy, change[2], rowH };
     }
 
     private void refreshPickerNote() {
@@ -11729,6 +11778,16 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         if (!optionsOpen) return false;
         float[] save = optRow(w, h, false);
         float[] quit = optRow(w, h, true);
+        float[] flip = optBoardRow(w, h, 0);
+        float[] oppWin = optBoardRow(w, h, 1);
+        if (boxContains(flip[0], flip[1], flip[2], flip[3])) {
+            flipBoardFocus();
+            return true;
+        }
+        if (boxContains(oppWin[0], oppWin[1], oppWin[2], oppWin[3])) {
+            toggleOpponentWindow(0);
+            return true;
+        }
         if (boxContains(save[0], save[1], save[2], save[3])) {
             saveDuel();
             return true;
@@ -11763,8 +11822,174 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
     }
 
     private void quitDuel() {
+        closeAllOpponentWindows();
         if (live != null) live.shutdownMatch();
         Gdx.app.exit();
+    }
+
+    private void applyBoardFocusForThisWindow() {
+        if (paintingOpponentWindow) {
+            BattlefieldLayout.setSoloSide(BattlefieldLayout.Side.OPPONENT);
+        } else if (opponentWindowOpen(0)) {
+            BattlefieldLayout.setSoloSide(BattlefieldLayout.Side.YOU);
+        } else {
+            BattlefieldLayout.setSplitFocus(youBoardBig);
+        }
+    }
+
+    private boolean opponentWindowOpen(int seat) {
+        return seat >= 0 && seat < opponentWindows.length
+                && opponentWindows[seat] != null && opponentWindows[seat].isOpen();
+    }
+
+    void flipBoardFocus() {
+        if (opponentWindowOpen(0)) {
+            optionsNote = "Flip is for single-window split. Close the opponent window first (O).";
+            return;
+        }
+        youBoardBig = !youBoardBig;
+        BattlefieldLayout.setSplitFocus(youBoardBig);
+        optionsNote = youBoardBig
+                ? "Your board is the large half. Press F to flip."
+                : "Opponent board is the large half. Press F to flip.";
+    }
+
+    void toggleOpponentWindow(int seat) {
+        int i = Math.max(0, Math.min(OpponentBoardWindow.MAX_OPPONENT_WINDOWS - 1, seat));
+        if (opponentWindowOpen(i)) {
+            opponentWindows[i].close();
+            opponentWindows[i] = null;
+            BattlefieldLayout.setSplitFocus(youBoardBig);
+            optionsNote = "Opponent window closed. Single-window split is back (F flips).";
+            return;
+        }
+        OpponentBoardWindow win = new OpponentBoardWindow(this, i);
+        opponentWindows[i] = win;
+        win.open();
+        BattlefieldLayout.setSoloSide(BattlefieldLayout.Side.YOU);
+        optionsNote = "Opponent board is in its own window — drag it to a second monitor. "
+                + "Press O to close. Targeting and hover still work there.";
+    }
+
+    void onOpponentWindowClosed(int seat) {
+        if (seat >= 0 && seat < opponentWindows.length) opponentWindows[seat] = null;
+        if (!paintingOpponentWindow) BattlefieldLayout.setSplitFocus(youBoardBig);
+    }
+
+    private void closeAllOpponentWindows() {
+        for (int i = 0; i < opponentWindows.length; i++) {
+            if (opponentWindows[i] != null) {
+                opponentWindows[i].close();
+                opponentWindows[i] = null;
+            }
+        }
+        BattlefieldLayout.clearBoardFocus();
+    }
+
+    /** Paint the opponent seat into the pop-out window. */
+    void renderOpponentWindow(SpriteBatch oppBatch, ShapeRenderer oppShapes, int seatIndex) {
+        if (oppBatch == null || oppShapes == null) return;
+        if (picking || lobbying) return;
+        SpriteBatch prevBatch = batch;
+        ShapeRenderer prevShapes = shapes;
+        batch = oppBatch;
+        shapes = oppShapes;
+        paintingOpponentWindow = true;
+        try {
+            float dt = Math.min(Gdx.graphics.getDeltaTime(), 0.05f);
+            if (liveReady()) {
+                applyLiveFrame();
+            }
+            layout(dt);
+            float w = Gdx.graphics.getWidth();
+            float h = Gdx.graphics.getHeight();
+            batch.getProjectionMatrix().setToOrtho2D(0, 0, w, h);
+            shapes.setProjectionMatrix(batch.getProjectionMatrix());
+            Gdx.gl.glEnable(GL20.GL_BLEND);
+            Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
+            BattlefieldLayout.PlayerCluster enemyCluster = BattlefieldLayout.clusterAt(
+                    w, h, BattlefieldLayout.StripOwner.ENEMY, enemyDx, enemyDy);
+            themBadge = badge(enemyCluster.life.x, enemyCluster.life.y,
+                    enemyCluster.life.w, enemyCluster.life.h, "them-life", Integer.toString(theirLife));
+            shapes.begin(ShapeRenderer.ShapeType.Filled);
+            fillHalf(0f, h, BattlefieldLayout.scriptedEnemyTheme());
+            drawClusterShapes(enemyCluster, shockHoverThem || shockLockThem || playerTargetHot(false));
+            drawPoisonDrop(enemyCluster);
+            for (Perm p : board) {
+                if (p.you || p.alpha <= 0.02f || p.tucked || hidePermForTravel(p)) continue;
+                drawFlyShadow(p);
+                if (liveReady() && live.legalTarget(p.forgeCard)) drawTargetRim(p);
+            }
+            shapes.end();
+            batch.begin();
+            drawSide(false);
+            font.setColor(Color.WHITE);
+            big.setColor(Color.WHITE);
+            drawZoneIcon(graveIcon, enemyCluster.grave);
+            drawZoneIcon(exileIcon, enemyCluster.exile);
+            drawExileTiles(enemyCluster, false);
+            drawZoneCount(enemyCluster);
+            drawLife(enemyCluster, nameInitial(themName, "E"), theirLife, themName);
+            drawBoardPreview(w, h);
+            stripFont.setColor(new Color(0.9f, 0.88f, 0.8f, 1f));
+            stripFont.draw(batch, "Opponent board — click to target / hover to read. O closes.",
+                    16f, 28f);
+            batch.end();
+        } finally {
+            paintingOpponentWindow = false;
+            batch = prevBatch;
+            shapes = prevShapes;
+            if (opponentWindowOpen(0)) BattlefieldLayout.setSoloSide(BattlefieldLayout.Side.YOU);
+            else BattlefieldLayout.setSplitFocus(youBoardBig);
+        }
+    }
+
+    boolean opponentWindowKey(int keycode) {
+        if (keycode == Input.Keys.O) {
+            toggleOpponentWindow(0);
+            return true;
+        }
+        if (keycode == Input.Keys.ESCAPE) {
+            toggleOpponentWindow(0);
+            return true;
+        }
+        return false;
+    }
+
+    boolean opponentWindowMove(int screenX, int screenY) {
+        float h = Gdx.graphics.getHeight();
+        mx = screenX;
+        my = h - screenY;
+        updatePointerHover();
+        return true;
+    }
+
+    boolean opponentWindowScroll(float amountX, float amountY) {
+        return false;
+    }
+
+    boolean opponentWindowTouch(int screenX, int screenY, int button, boolean down) {
+        float h = Gdx.graphics.getHeight();
+        mx = screenX;
+        my = h - screenY;
+        if (!down) return true;
+        if (button == Input.Buttons.RIGHT) {
+            Perm p = hitBoard(mx, my);
+            if (p != null && !p.you) {
+                hoverPerm = p;
+                shownPerm = p;
+                cardZoom = true;
+            }
+            return true;
+        }
+        if (button != Input.Buttons.LEFT) return true;
+        if (themBadge.contains(mx, my)) {
+            if (liveReady() && live.choosingTarget()) live.selectPlayer(false);
+            return true;
+        }
+        Perm p = hitBoard(mx, my);
+        if (p != null && !p.you) clickBoard(p);
+        return true;
     }
 
     private void drawOptions(float w, float h) {
@@ -11802,6 +12027,12 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
                 shapes.setColor(0.16f, 0.28f, 0.34f, 1f);
                 shapes.rect(back[0] - back[2] / 2f, back[1] - back[3] / 2f, back[2], back[3]);
             }
+            float[] flip = optBoardRow(w, h, 0);
+            float[] oppWin = optBoardRow(w, h, 1);
+            shapes.setColor(0.22f, 0.26f, 0.32f, 1f);
+            shapes.rect(flip[0] - flip[2] / 2f, flip[1] - flip[3] / 2f, flip[2], flip[3]);
+            shapes.setColor(0.24f, 0.22f, 0.34f, 1f);
+            shapes.rect(oppWin[0] - oppWin[2] / 2f, oppWin[1] - oppWin[3] / 2f, oppWin[2], oppWin[3]);
         }
         shapes.end();
         batch.begin();
@@ -11824,6 +12055,11 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
                 float[] back = optChange(w, h);
                 drawCentered("Back", back[0], back[1] + 6f, Color.WHITE);
             }
+            float[] flip = optBoardRow(w, h, 0);
+            float[] oppWin = optBoardRow(w, h, 1);
+            drawCentered(youBoardBig ? "Flip boards (F)" : "Flip boards (F)", flip[0], flip[1] + 6f, Color.WHITE);
+            drawCentered(opponentWindowOpen(0) ? "Close opp window (O)" : "Opp window (O)",
+                    oppWin[0], oppWin[1] + 6f, Color.WHITE);
         }
         batch.end();
     }
@@ -14787,6 +15023,8 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
 
     @Override
     public void dispose() {
+        closeAllOpponentWindows();
+        BattlefieldLayout.clearBoardFocus();
         if (live != null) live.shutdownMatch();
         if (batch != null) batch.dispose();
         if (shapes != null) shapes.dispose();
