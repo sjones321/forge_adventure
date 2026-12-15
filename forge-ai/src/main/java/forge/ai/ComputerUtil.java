@@ -1156,6 +1156,11 @@ public class ComputerUtil {
             return true;
         }
 
+        // Generic ramp AI: mana rocks and dorks before combat while the commander is out of reach.
+        if (GenericRampAi.allowRampInMain1(ai, sa)) {
+            return true;
+        }
+
         if (card.hasSVar("PlayMain1")) {
             if (card.getSVar("PlayMain1").equals("ALWAYS") || sa.getPayCosts().hasNoManaCost()) {
                 return true;

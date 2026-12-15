@@ -1705,7 +1705,7 @@ public class ComputerUtilMana {
             if (a.getApi() != ApiType.Mana && a.getApi() != ApiType.ManaReflected) {
                 continue;
             }
-            if (cost.hasSpecificCostType(CostSacrifice.class)) {
+            if (cost.hasSpecificCostType(CostSacrifice.class) && !GenericRampAi.isSelfSacrificingManaAbility(a)) {
                 continue;
             }
             if (cost.hasManaCost() && netManaFromAbility(a) <= 0) {
