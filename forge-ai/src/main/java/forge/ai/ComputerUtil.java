@@ -1150,6 +1150,12 @@ public class ComputerUtil {
         final Card card = sa.getHostCard();
         final CardState cardState = card.isFaceDown() ? card.getState(CardStateName.Original) : card.getCurrentState();
 
+        // Generic Commander AI: do not defer the commander to Main2 (mana gets spent on
+        // other Main1 plays and the commander often becomes unaffordable). A/B: -Dforge.ai.genericCommander=false
+        if (GenericCommanderAi.applies(ai) && GenericCommanderAi.allowCommanderInMain1(card)) {
+            return true;
+        }
+
         if (card.hasSVar("PlayMain1")) {
             if (card.getSVar("PlayMain1").equals("ALWAYS") || sa.getPayCosts().hasNoManaCost()) {
                 return true;

@@ -586,6 +586,10 @@ public class AiController {
 
                         if (found) {
                             landList = nonTappedLands;
+                        } else {
+                            // Untapped mana would not unlock a new cast this turn — prefer a
+                            // tapland so the untapped source stays for a later turn (generic Commander AI).
+                            landList = GenericCommanderAi.preferTaplandsIf(player, landList, true);
                         }
                     }
                 }
@@ -907,14 +911,21 @@ public class AiController {
             Sentry.setExtra("Card", card.getName());
             Sentry.setExtra("SA", sa.toString());
 
-            boolean canPlay = SpellApiToAi.Converter.get(sa).canPlayWithSubs(player, sa).willingToPlay();
+            // Keep the concrete AiPlayDecision (e.g. MissingPhaseRestrictions) instead of
+            // collapsing every refusal to CantPlayAi — needed for commander-cast diagnostics.
+            final AiAbilityDecision apiDecision = SpellApiToAi.Converter.get(sa).canPlayWithSubs(player, sa);
+            final boolean canPlay = apiDecision.willingToPlay();
 
             // remove added extra
             Sentry.removeExtra("Card");
             Sentry.removeExtra("SA");
 
             if (!canPlay) {
-                return AiPlayDecision.CantPlayAi;
+                // Rating gate can refuse a WillPlay decision; preserve non-WillPlay reasons.
+                if (apiDecision.decision().willingToPlay()) {
+                    return AiPlayDecision.CantPlayAi;
+                }
+                return apiDecision.decision();
             }
         } else {
             Cost payCosts = sa.getPayCosts();
@@ -1448,6 +1459,8 @@ public class AiController {
         // Reset priority mana reservation that's meant to work for one spell only
         memory.clearMemorySet(AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_NEXT_SPELL);
 
+        forge.ai.deckguide.CommanderCastDiag.beginPriority(player);
+
         if (usesFullSimulation()) {
             return singleSpellAbilityList(simPicker.chooseSpellAbilityToPlay(null));
         }
@@ -1477,6 +1490,7 @@ public class AiController {
 
                     if (!abilities.isEmpty()) {
                         // TODO extend this logic to evaluate MDFC with both sides land
+                        forge.ai.deckguide.CommanderCastDiag.noteLandInstead(player, land);
                         return abilities;
                     }
                 }
@@ -1734,6 +1748,24 @@ public class AiController {
             Sentry.captureMessage(ex.getMessage() + "\nAssertionError [verifyTransitivity]: " + assertex);
         }
 
+        final boolean diagCmd = forge.ai.deckguide.CommanderCastDiag.enabled()
+                && forge.ai.deckguide.CommanderCastDiag.isCommanderFamilyGame(game);
+        // Concurrent maps: eval runs on a worker thread; on timeout the worker may still write.
+        final Map<String, List<String>> diagOpinions = diagCmd ? new ConcurrentHashMap<>() : null;
+        final Map<String, Boolean> diagMana = diagCmd ? new ConcurrentHashMap<>() : null;
+        final Map<String, Integer> diagTax = diagCmd ? new ConcurrentHashMap<>() : null;
+        if (diagCmd) {
+            forge.ai.deckguide.CommanderCastDiag.CommanderSample sample =
+                    forge.ai.deckguide.CommanderCastDiag.sampleCommandersNow(player);
+            diagMana.putAll(sample.manaByName);
+            diagTax.putAll(sample.taxByName);
+        }
+        // When generic Commander AI is on, collect every WillPlay then prefer the commander
+        // (same gather pattern as LLM mode). Skip when LLM collector is already active.
+        final boolean preferCommander = GenericCommanderAi.applies(player) && llmCandidates == null;
+        final List<SpellAbility> commanderPrefCandidates =
+                preferCommander ? Collections.synchronizedList(new ArrayList<>()) : null;
+
         FutureTask<SpellAbility> future = new FutureTask<>(() -> {
             //avoid ComputerUtil.aiLifeInDanger in loops as it slows down a lot.. call this outside loops will generally be fast...
             boolean isLifeInDanger = useLivingEnd && ComputerUtil.aiLifeInDanger(player, true, 0);
@@ -1807,6 +1839,14 @@ public class AiController {
                 // PhaseHandler ph = game.getPhaseHandler();
                 // System.out.printf("Ai thinks '%s' of %s -> %s @ %s %s >>> \n", opinion, sa.getHostCard(), sa, Lang.getInstance().getPossesive(ph.getPlayerTurn().getName()), ph.getPhase());
 
+                if (diagOpinions != null) {
+                    Card host = sa.getHostCard();
+                    if (host != null && host.isCommander() && host.isInZone(ZoneType.Command) && sa.isSpell()) {
+                        diagOpinions.computeIfAbsent(host.getName(),
+                                k -> Collections.synchronizedList(new ArrayList<>())).add(opinion.name());
+                    }
+                }
+
                 if (opinion != AiPlayDecision.WillPlay) {
                     continue;
                 }
@@ -1816,9 +1856,18 @@ public class AiController {
                     collector.add(sa);
                     continue;
                 }
+                if (commanderPrefCandidates != null) {
+                    commanderPrefCandidates.add(sa);
+                    continue;
+                }
 
                 // TODO could continue to try find another with higher rating (weighted by priority ordering)
                 return sa;
+            }
+
+            if (commanderPrefCandidates != null && !commanderPrefCandidates.isEmpty()) {
+                SpellAbility first = commanderPrefCandidates.get(0);
+                return GenericCommanderAi.preferCommanderCast(player, first, commanderPrefCandidates);
             }
 
             return null;
@@ -1827,7 +1876,47 @@ public class AiController {
         t.setDaemon(true);
         t.start();
         try {
-            return future.get(game.getAITimeout(), TimeUnit.SECONDS);
+            SpellAbility result = future.get(game.getAITimeout(), TimeUnit.SECONDS);
+            // Gathering every WillPlay can leave shared AI memory from a later candidate —
+            // re-evaluate the final pick alone (same idea as the LLM path).
+            if (result != null && preferCommander) {
+                memory.clearMemorySet(AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_MAIN2);
+                memory.clearMemorySet(AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_DECLBLK);
+                memory.clearMemorySet(AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_NEXT_SPELL);
+                result.setActivatingPlayer(player);
+                SpellAbility root = result.getRootAbility();
+                if (root.isSpell() || root.isTrigger() || root.isReplacementAbility()) {
+                    result.setLastStateBattlefield(game.getLastStateBattlefield());
+                    result.setLastStateGraveyard(game.getLastStateGraveyard());
+                }
+                AiPlayDecision recheck = canPlayAndPayFor(result);
+                result.clearLastState();
+                if (recheck != AiPlayDecision.WillPlay) {
+                    // Fall back to the first WillPlay candidate if the preferred commander fails recheck
+                    if (commanderPrefCandidates != null && !commanderPrefCandidates.isEmpty()
+                            && result != commanderPrefCandidates.get(0)) {
+                        result = commanderPrefCandidates.get(0);
+                        memory.clearMemorySet(AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_MAIN2);
+                        memory.clearMemorySet(AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_DECLBLK);
+                        memory.clearMemorySet(AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_NEXT_SPELL);
+                        result.setActivatingPlayer(player);
+                        root = result.getRootAbility();
+                        if (root.isSpell() || root.isTrigger() || root.isReplacementAbility()) {
+                            result.setLastStateBattlefield(game.getLastStateBattlefield());
+                            result.setLastStateGraveyard(game.getLastStateGraveyard());
+                        }
+                        recheck = canPlayAndPayFor(result);
+                        result.clearLastState();
+                    }
+                    if (recheck != AiPlayDecision.WillPlay) {
+                        result = null;
+                    }
+                }
+            }
+            if (diagCmd) {
+                forge.ai.deckguide.CommanderCastDiag.noteSpellPass(player, diagOpinions, diagMana, diagTax, result);
+            }
+            return result;
         } catch (InterruptedException | ExecutionException | TimeoutException e) {
             e.printStackTrace();
             if (e instanceof TimeoutException) {
@@ -1839,6 +1928,12 @@ public class AiController {
                     sb.append("\n\tat ").append(evalStack[i]);
                 }
                 System.out.println(sb);
+                if (diagCmd) {
+                    if (diagOpinions != null) {
+                        diagOpinions.computeIfAbsent("_eval", k -> new ArrayList<>()).add("EvalTimeout");
+                    }
+                    forge.ai.deckguide.CommanderCastDiag.noteSpellPass(player, diagOpinions, diagMana, diagTax, null);
+                }
             }
             // ask the eval thread to exit at the next SpellAbility check first: a brutal
             // Thread.stop() mid-evaluation can leave partially mutated shared state behind
