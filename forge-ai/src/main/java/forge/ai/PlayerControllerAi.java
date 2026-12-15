@@ -805,6 +805,11 @@ public class PlayerControllerAi extends PlayerController {
         if (guideKeep != null) {
             return guideKeep;
         }
+        // Generic Commander mulligan (0–1 / 6+ lands) — A/B via -Dforge.ai.genericCommander=false
+        Boolean genericKeep = GenericCommanderAi.adviseMulliganKeep(player, cardsToReturn);
+        if (genericKeep != null) {
+            return genericKeep;
+        }
         if (LlmOpponent.isActive()) {
             Boolean keep = LlmOpponent.runWithDecisionBudget("mulligan",
                     () -> LlmOpponent.chooseKeepHand(player, cardsToReturn));

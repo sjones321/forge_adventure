@@ -101,6 +101,8 @@ public final class DeckGuideLogger {
             log(kind + " fallback to stock AI"
                     + (actionOrCard == null || actionOrCard.isBlank() ? "" : " (" + actionOrCard + ")"));
         }
+        // Machine-greppable twin line when commander/guide diagnostics are enabled.
+        CommanderCastDiag.noteGuideDecision(kind, rule, actionOrCard, usedGuide);
     }
 
     public static String currentLogFileName() {
