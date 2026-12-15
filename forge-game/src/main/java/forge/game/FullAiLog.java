@@ -6,7 +6,10 @@ import forge.game.phase.PhaseHandler;
 import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
+import forge.game.zone.Zone;
 import forge.game.zone.ZoneType;
+import forge.card.mana.ManaCost;
+import forge.card.MagicColor;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -26,6 +29,19 @@ public final class FullAiLog {
     private static final String P = "[FullLog]";
 
     private static final Map<Game, State> STATES = new IdentityHashMap<>();
+    private static int nextGameNo = 0;
+    private static boolean simMode = false;
+
+    /** Simulation mode prints the game log only after each game; buffer FullLog lines so they can be merged in order. */
+    public static void setSimMode(boolean on) {
+        simMode = on;
+    }
+
+    private static final class Buffered {
+        final int logIndex;
+        final String line;
+        Buffered(int i, String l) { logIndex = i; line = l; }
+    }
 
     private FullAiLog() {
     }
@@ -38,16 +54,22 @@ public final class FullAiLog {
         int gameNo = 0;
         int lastTurn = -1;
         final Map<Integer, String[]> bf = new HashMap<>(); // card id -> {name, controller, kind}
+        final Map<Integer, Card> bfCards = new HashMap<>();
         final Map<Player, Integer> manaProduced = new IdentityHashMap<>();
         int producedTurn = -1;
         boolean inCombatWindow = false;
         String lastStackSource = "-";
+        final List<Buffered> buffer = new ArrayList<>();
+        final Map<Integer, String> leftTo = new HashMap<>(); // card id -> zone it went to from the battlefield
+        final Map<Player, Integer> lastPassTurn = new IdentityHashMap<>();
+        PhaseType prevPhase = null;
     }
 
     private static State st(Game g) {
         State s = STATES.get(g);
         if (s == null) {
             s = new State();
+            s.gameNo = nextGameNo++;
             STATES.put(g, s);
             if (STATES.size() > 8) {
                 // avoid unbounded growth across many sim games
@@ -70,10 +92,41 @@ public final class FullAiLog {
         return p == null ? "-" : n(p.getName());
     }
 
+
     private static void out(State s, Game g, String msg) {
         PhaseHandler ph = g.getPhaseHandler();
-        System.out.println(P + " g=" + s.gameNo + " t=" + ph.getTurn() + " active=" + pid(ph.getPlayerTurn())
-                + " ph=" + (ph.getPhase() == null ? "-" : ph.getPhase().name()) + " " + msg);
+        int turn = ph.getTurn();
+        // turn is incremented after the UNTAP phase is entered, so untap-step lines carry the previous turn
+        if (ph.getPhase() == PhaseType.UNTAP) turn = turn + 1;
+        String line = P + " g=" + s.gameNo + " t=" + turn + " active=" + pid(ph.getPlayerTurn())
+                + " ph=" + (ph.getPhase() == null ? "-" : ph.getPhase().name()) + " " + msg;
+        if (simMode) {
+            int idx = 0;
+            try { idx = g.getGameLog().getAllEntries().size(); } catch (Throwable ignored) { }
+            s.buffer.add(new Buffered(idx, line));
+        } else {
+            System.out.println(line);
+        }
+    }
+
+    /** Simulation mode: print this game's buffered FullLog lines merged in order with its game log. */
+    public static void printSimGame(Game g, List<GameLogEntry> chronologicalLog, boolean printLog) {
+        State s = STATES.get(g);
+        List<Buffered> buf = s == null ? new ArrayList<>() : s.buffer;
+        int bi = 0;
+        int n = chronologicalLog == null ? 0 : chronologicalLog.size();
+        for (int i = 0; i <= n; i++) {
+            while (bi < buf.size() && buf.get(bi).logIndex <= i) {
+                System.out.println(buf.get(bi).line);
+                bi++;
+            }
+            if (i < n && printLog) System.out.println(chronologicalLog.get(i));
+        }
+        while (bi < buf.size()) {
+            System.out.println(buf.get(bi).line);
+            bi++;
+        }
+        if (s != null) s.buffer.clear();
     }
 
     private static String kind(Card c) {
@@ -87,9 +140,11 @@ public final class FullAiLog {
 
     private static void snapshotBattlefield(State s, Game g) {
         s.bf.clear();
+        s.bfCards.clear();
         for (Player p : g.getPlayers()) {
             for (Card c : p.getCardsIn(ZoneType.Battlefield)) {
                 s.bf.put(c.getId(), new String[] {c.getName(), pid(p), kind(c)});
+                s.bfCards.put(c.getId(), c);
             }
         }
     }
@@ -101,6 +156,12 @@ public final class FullAiLog {
             State s = st(g);
             PhaseHandler ph = g.getPhaseHandler();
             int turn = ph.getTurn();
+            if ((s.prevPhase == PhaseType.MAIN1 || s.prevPhase == PhaseType.MAIN2) && s.prevPhase != newPhase) {
+                PhaseType ended = s.prevPhase;
+                s.prevPhase = newPhase;
+                logMainEnd(s, g, ended);
+            }
+            s.prevPhase = newPhase;
             if (newPhase == PhaseType.UNTAP || (s.lastTurn < 0)) {
                 if (turn != s.lastTurn) {
                     if (turn <= 1 && s.lastTurn > 1) s.gameNo++;
@@ -172,6 +233,57 @@ public final class FullAiLog {
         return k;
     }
 
+    /** Approximate affordability: untapped mana sources (+ pool) vs CMC, and colors those sources can produce. */
+    private static String castableInfo(Player p, StringBuilder castableNames) {
+        int avail = p.getManaPool().totalMana();
+        byte colors = 0;
+        for (Card src : p.getCardsIn(ZoneType.Battlefield)) {
+            if (src.getManaAbilities().isEmpty() || src.isTapped()) continue;
+            int amt = 1;
+            try { amt = Math.max(1, src.getMaxManaProduced()); } catch (Throwable ignored) { }
+            avail += amt;
+            for (String col : src.getProducibleColors()) {
+                try { colors |= MagicColor.fromName(col); } catch (Throwable ignored) { }
+            }
+        }
+        StringBuilder b = new StringBuilder();
+        for (Card c : p.getCardsIn(ZoneType.Hand)) {
+            if (c.isLand()) continue;
+            String status;
+            try {
+                SpellAbility sa = null;
+                for (SpellAbility x : c.getSpellAbilities()) { if (x.isSpell()) { sa = x; break; } }
+                if (sa == null) {
+                    status = "na";
+                } else {
+                    ManaCost mc = c.getManaCost();
+                    boolean timing = sa.canCastTiming(p);
+                    if (mc.getCMC() > avail) status = "no_mana";
+                    else if (!mc.canBePaidWithAvailable(colors)) status = "no_color";
+                    else if (!timing) status = "timing";
+                    else {
+                        status = "yes";
+                        if (castableNames.length() > 0) castableNames.append(',');
+                        castableNames.append(n(c.getName()));
+                    }
+                }
+            } catch (Throwable t) {
+                status = "?";
+            }
+            if (b.length() > 0) b.append(',');
+            b.append(n(c.getName())).append(':').append(status);
+        }
+        return b.toString();
+    }
+
+    private static int untappedSources(Player p) {
+        int untapped = 0;
+        for (Card c : p.getCardsIn(ZoneType.Battlefield)) {
+            if (!c.getManaAbilities().isEmpty() && !c.isTapped()) untapped++;
+        }
+        return untapped;
+    }
+
     private static void logDecision(State s, Game g, String why) {
         Player p = g.getPhaseHandler().getPlayerTurn();
         if (p == null) return;
@@ -180,15 +292,28 @@ public final class FullAiLog {
             if (hand.length() > 0) hand.append(',');
             hand.append(n(c.getName()));
         }
-        int untapped = 0, sources = 0;
+        int sources = 0;
         for (Card c : p.getCardsIn(ZoneType.Battlefield)) {
-            if (!c.getManaAbilities().isEmpty()) {
-                sources++;
-                if (!c.isTapped()) untapped++;
-            }
+            if (!c.getManaAbilities().isEmpty()) sources++;
         }
+        StringBuilder castable = new StringBuilder();
+        String info = castableInfo(p, castable);
         out(s, g, "decision=" + why + " player=" + pid(p) + " hand=[" + hand + "] manaSources=" + sources
-                + " untappedManaSources=" + untapped + " pool=" + p.getManaPool().totalMana());
+                + " untappedManaSources=" + untappedSources(p) + " pool=" + p.getManaPool().totalMana()
+                + " castable=[" + info + "]");
+    }
+
+    /** Called when a main phase ends: did the active player leave castable cards in hand with untapped sources? */
+    private static void logMainEnd(State s, Game g, PhaseType main) {
+        Player p = g.getPhaseHandler().getPlayerTurn();
+        if (p == null) return;
+        StringBuilder castable = new StringBuilder();
+        String info = castableInfo(p, castable);
+        int unt = untappedSources(p);
+        if (castable.length() == 0) return;
+        out(s, g, "pass_check phase=" + main.name() + " player=" + pid(p) + " untappedManaSources=" + unt
+                + " pool=" + p.getManaPool().totalMana() + " castableLeft=[" + castable + "] hand=[" + info + "]"
+                + (unt + p.getManaPool().totalMana() > 0 ? " unusedMana=true" : " unusedMana=false"));
     }
 
     private static void logEndOfTurn(State s, Game g) {
@@ -212,9 +337,11 @@ public final class FullAiLog {
     private static void diffBattlefield(State s, Game g) {
         if (s.bf.isEmpty()) { snapshotBattlefield(s, g); return; }
         Map<Integer, String[]> now = new HashMap<>();
+        Map<Integer, Card> nowCards = new HashMap<>();
         for (Player p : g.getPlayers()) {
             for (Card c : p.getCardsIn(ZoneType.Battlefield)) {
                 now.put(c.getId(), new String[] {c.getName(), pid(p), kind(c)});
+                nowCards.put(c.getId(), c);
             }
         }
         // stack source as cause hint
@@ -230,23 +357,51 @@ public final class FullAiLog {
         for (Map.Entry<Integer, String[]> e : s.bf.entrySet()) {
             if (!now.containsKey(e.getKey())) {
                 String[] v = e.getValue();
-                String dest = "?";
-                try {
-                    outer:
-                    for (Player q : g.getPlayers()) {
-                        for (ZoneType z : new ZoneType[] {ZoneType.Graveyard, ZoneType.Exile, ZoneType.Hand, ZoneType.Command, ZoneType.Library}) {
-                            for (Card c : q.getCardsIn(z)) {
-                                if (c.getId() == e.getKey()) { dest = z.name(); break outer; }
+                String dest = s.leftTo.get(e.getKey());
+                if (dest == null) {
+                    try {
+                        Card old = s.bfCards.get(e.getKey());
+                        if (old != null && old.getZone() != null && old.getZone().getZoneType() != ZoneType.Battlefield) {
+                            dest = old.getZone().getZoneType().name();
+                        }
+                    } catch (Throwable ignored) { }
+                }
+                if (dest == null) {
+                    try {
+                        outer:
+                        for (Player q : g.getPlayers()) {
+                            for (ZoneType z : new ZoneType[] {ZoneType.Graveyard, ZoneType.Exile, ZoneType.Hand, ZoneType.Command, ZoneType.Library, ZoneType.Stack}) {
+                                for (Card c : q.getCardsIn(z)) {
+                                    if (c.getId() == e.getKey()) { dest = z.name(); break outer; }
+                                }
                             }
                         }
-                    }
-                } catch (Throwable ignored) { }
+                    } catch (Throwable ignored) { }
+                }
+                if (dest == null) {
+                    Card old = s.bfCards.get(e.getKey());
+                    dest = g.isGameOver() ? "GameOver(left_in_play)" : (old != null && old.isToken()) ? "Ceased(token)" : "Unknown";
+                }
+                s.leftTo.remove(e.getKey());
                 out(s, g, "left_bf card=" + n(v[0]) + "#" + e.getKey() + " controller=" + v[1] + " kind=" + v[2]
                         + " to=" + dest + " stackTop=" + cause + (s.inCombatWindow ? " combat=true" : ""));
             }
         }
         s.bf.clear();
         s.bf.putAll(now);
+        s.bfCards.clear();
+        s.bfCards.putAll(nowCards);
+    }
+
+    /** Called from GameAction when a card changes zones; remembers where permanents went from the battlefield. */
+    public static void onZoneChange(Card c, Zone from, Zone to) {
+        if (!enabled() || c == null || from == null || to == null || c.getGame() == null) return;
+        try {
+            if (from.is(ZoneType.Battlefield) && !to.is(ZoneType.Battlefield)) {
+                State s = st(c.getGame());
+                s.leftTo.put(c.getId(), to.getZoneType().name());
+            }
+        } catch (Throwable ignored) { }
     }
 
     /** Mana production, from Player.fireManaAdded. */
