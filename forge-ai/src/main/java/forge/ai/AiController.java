@@ -1667,7 +1667,10 @@ public class AiController {
         saList.removeIf(spellAbility -> {
             // don't include removedAI cards if somehow the AI can play the ability or gain control of unsupported card
             // TODO allow when experimental profile?
-            return spellAbility.isLandAbility() || (spellAbility.getHostCard() != null && ComputerUtilCard.isCardRemAIDeck(spellAbility.getHostCard()));
+            // Generic ramp AI: allow mana rocks tagged AI:RemoveDeck:All (guild Signets etc.)
+            return spellAbility.isLandAbility() || (spellAbility.getHostCard() != null
+                    && ComputerUtilCard.isCardRemAIDeck(spellAbility.getHostCard())
+                    && !GenericRampAi.allowRemovedManaRock(spellAbility.getHostCard()));
         });
         //removed skipped SA
         skipped = saList.stream().filter(SpellAbility::isSkip).collect(Collectors.toList());
@@ -1763,8 +1766,10 @@ public class AiController {
         // When generic Commander AI is on, collect every WillPlay then prefer the commander
         // (same gather pattern as LLM mode). Skip when LLM collector is already active.
         final boolean preferCommander = GenericCommanderAi.applies(player) && llmCandidates == null;
+        // Generic ramp AI: gather every WillPlay so an early ramp spell can be preferred.
+        final boolean preferRamp = GenericRampAi.enabled() && llmCandidates == null;
         final List<SpellAbility> commanderPrefCandidates =
-                preferCommander ? Collections.synchronizedList(new ArrayList<>()) : null;
+                (preferCommander || preferRamp) ? Collections.synchronizedList(new ArrayList<>()) : null;
 
         FutureTask<SpellAbility> future = new FutureTask<>(() -> {
             //avoid ComputerUtil.aiLifeInDanger in loops as it slows down a lot.. call this outside loops will generally be fast...
@@ -1867,7 +1872,9 @@ public class AiController {
 
             if (commanderPrefCandidates != null && !commanderPrefCandidates.isEmpty()) {
                 SpellAbility first = commanderPrefCandidates.get(0);
-                return GenericCommanderAi.preferCommanderCast(player, first, commanderPrefCandidates);
+                SpellAbility pick = preferCommander
+                        ? GenericCommanderAi.preferCommanderCast(player, first, commanderPrefCandidates) : first;
+                return preferRamp ? GenericRampAi.preferRamp(player, pick, commanderPrefCandidates) : pick;
             }
 
             return null;
@@ -1879,7 +1886,7 @@ public class AiController {
             SpellAbility result = future.get(game.getAITimeout(), TimeUnit.SECONDS);
             // Gathering every WillPlay can leave shared AI memory from a later candidate —
             // re-evaluate the final pick alone (same idea as the LLM path).
-            if (result != null && preferCommander) {
+            if (result != null && (preferCommander || preferRamp)) {
                 memory.clearMemorySet(AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_MAIN2);
                 memory.clearMemorySet(AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_DECLBLK);
                 memory.clearMemorySet(AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_NEXT_SPELL);
