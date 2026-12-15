@@ -3,6 +3,7 @@ package forge.app;
 import forge.ai.ComputerUtilMana;
 import forge.card.mana.ManaAtom;
 import forge.card.mana.ManaCost;
+import forge.card.mana.ManaCostShard;
 import forge.deck.CardPool;
 import forge.deck.Deck;
 import forge.deck.DeckSection;
@@ -12,6 +13,7 @@ import forge.game.card.Card;
 import forge.game.card.CounterType;
 import forge.game.cost.Cost;
 import forge.game.cost.CostPartMana;
+import forge.game.cost.CostSacrifice;
 import forge.game.mana.Mana;
 import forge.game.player.Player;
 import forge.game.spellability.AbilityManaPart;
@@ -28,6 +30,7 @@ import forge.game.GameView;
 import forge.game.combat.Combat;
 import forge.game.combat.CombatUtil;
 import forge.game.combat.CombatView;
+import forge.ImageKeys;
 import forge.StaticData;
 import forge.card.CardType;
 import forge.card.CardTypeView;
@@ -2317,6 +2320,7 @@ public final class BattlefieldLive {
             }
             face.tapped = card.isTapped();
             face.token = card.isToken();
+            face.imageKey = imageKeyOf(card);
             face.sick = card.isSick();
             face.attacking = card.isAttacking();
             face.blocking = card.isBlocking();
@@ -2341,6 +2345,10 @@ public final class BattlefieldLive {
                     fillPrinted(face);
                 }
                 face.keywords = iconWords(state);
+                if (state.getType() != null) {
+                    String type = state.getType().toString();
+                    face.typeLine = type == null ? "" : type;
+                }
             }
             try {
                 face.commander = card.isCommander();
@@ -2404,16 +2412,23 @@ public final class BattlefieldLive {
         for (Face face : faces) {
             if (face == null || !face.faceUp) continue;
             if (face.name == null || face.name.isBlank()) continue;
-            if (face.token) BattlefieldPics.wantToken(face.name, tokenImageKey(face));
+            if (face.token) BattlefieldPics.wantToken(face.name, face.imageKey, face.typeLine);
             else BattlefieldPics.want(face.name);
         }
     }
 
-    private static String tokenImageKey(Face face) {
-        if (face == null || face.view == null) return null;
+    private static String imageKeyOf(CardView card) {
+        if (card == null) return null;
         try {
-            CardView.CardStateView state = face.view.getCurrentState();
-            return state == null ? null : state.getImageKey();
+            CardView.CardStateView state = card.getCurrentState();
+            if (state == null) return null;
+            String key = state.getImageKey();
+            if (key == null || key.isBlank()
+                    || ImageKeys.getTokenKey(ImageKeys.HIDDEN_CARD).equalsIgnoreCase(key)) {
+                String tracked = state.getTrackableImageKey();
+                if (tracked != null && !tracked.isBlank()) return tracked;
+            }
+            return key;
         } catch (RuntimeException ignored) {
             return null;
         }
@@ -3692,10 +3707,28 @@ public final class BattlefieldLive {
         return netClient != null;
     }
 
+    /** Two local human controllers on this HostedMatch (Steve + Tiny), not dedicated Join vs AI. */
+    private boolean otherHumanOnThisHost() {
+        if (joinerSeat() || match == null) return false;
+        try {
+            List<PlayerControllerHuman> humans = match.getHumanControllers();
+            if (humans == null) return false;
+            int n = 0;
+            for (PlayerControllerHuman human : humans) {
+                if (human != null) n++;
+            }
+            return n >= 2;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
     /** Cards, prefs, and the headless GUI base. Safe to call again. */
     private static void ensureForge() {
         installBase();
         forge.ai.AiDecisionLog.setEnabled(true);
+        // Dedicated / Join play defaults to full-state sync; override with -Dforge.useDeltaSync=true.
+        forge.gamemodes.net.ProtocolGuiGame.applyUseDeltaSyncProperty(false);
         if (forge.StaticData.instance() == null) {
             FModel.initialize(null, prefs -> {
                 prefs.setPref(FPref.LOAD_CARD_SCRIPTS_LAZILY, false);
@@ -3717,6 +3750,21 @@ public final class BattlefieldLive {
         FModel.getPreferences().setPref(FPref.UI_ANTE, false);
         FModel.getPreferences().setPref(FPref.UI_ENABLE_ONLINE_IMAGE_FETCHER, true);
         FModel.getPreferences().setPref(FPref.UI_DISABLE_CARD_IMAGES, false);
+        // Deck-guide AI (#87): same path bridge as desktop/mobile so local AI seats load guides.
+        String guidesPref = "";
+        try {
+            guidesPref = FModel.getPreferences().getPref(FPref.DECK_GUIDES_DIR);
+        } catch (Throwable ignored) {
+            // Pref may be missing in isolated Battlefield user dirs.
+        }
+        try {
+            forge.ai.deckguide.DeckGuidePaths.applyRuntimeConfig(
+                    guidesPref,
+                    forge.localinstance.properties.ForgeConstants.DECK_BASE_DIR,
+                    forge.localinstance.properties.ForgeConstants.USER_DIR);
+        } catch (Throwable ignored) {
+            // Local AI still runs without guides if paths are unavailable.
+        }
     }
 
     /** Picker name for this window. Must run before Host bind / Join connect. */
@@ -4507,8 +4555,9 @@ public final class BattlefieldLive {
             noteFailure("format", new IllegalStateException(rules));
         }
         boolean seated = me >= 0 && shown.isBlank() && !failed;
+        // Works for player-hosted lobbies and the dedicated headless server (auto-start).
         String title = !shown.isBlank() ? shown
-                : seated ? "Connected. Waiting for the host to start."
+                : seated ? "Connected. Waiting for the match to start."
                 : "Connecting to " + address;
         if (!lobbyLive(gen)) return;
         status = title;
@@ -5040,8 +5089,9 @@ public final class BattlefieldLive {
     }
 
     /**
-     * His UPKEEP or DRAW, strip RED / don't-stop, empty stack.
-     * GREEN still waits. Not Main, not combat, not her seat.
+     * Strip RED / don't-stop, empty stack, a skippable step (upkeep, draw, end
+     * step, …). GREEN still waits. Main and declare attackers/blockers never
+     * auto-pass here. Your row when it is your turn; enemy row on theirs.
      */
     private boolean thisSeatRedEmptyUpkeepOrDraw() {
         GameView view = gui == null ? null : gui.getGameView();
@@ -5051,10 +5101,25 @@ public final class BattlefieldLive {
         } catch (RuntimeException ignored) {
             return false;
         }
-        if (phase != PhaseType.UPKEEP && phase != PhaseType.DRAW) return false;
-        if (topStackId() != 0) return false;
+        if (phase == null || topStackId() != 0) return false;
+        if (asksSomething(gui == null ? null : gui.prompt)) return false;
         int step = enemyStripIndex(phase);
-        return step >= 0 && phaseYields(true, step);
+        if (step < 0) return false;
+        boolean yours = isThisSeat(engineTurnPlayer());
+        return BattlefieldPhaseSkip.shouldAutoPass(
+                BattlefieldPhaseSkip.skippableEmptyPhase(phase.name()),
+                phaseYields(yours, step), true, false);
+    }
+
+    /** Join: no local Input, stock Pass buttons, strip says skip this empty step. */
+    private boolean joinMayAutoPassEmptyPhase() {
+        if (pregameChoice()) return false;
+        if (choice != null || xAsk != null || choosingTarget()) return false;
+        if (cardSheetOpen() || pickSheetOpen() || modeSheetOpen() || listSheetActive()) return false;
+        SeatPrompt kind = seatPrompt(null);
+        if (kind != SeatPrompt.PASS) return false;
+        if (ownMainPhase()) return false;
+        return thisSeatRedEmptyUpkeepOrDraw();
     }
 
     private static final class PassVerdict {
@@ -5093,6 +5158,10 @@ public final class BattlefieldLive {
         if (pregameChoice()) return new PassVerdict("BLOCK", "pregame");
         PlayerView owner = inputOwner(input);
         if (input == null || input instanceof InputLockUI) {
+            // Join has no local InputPassPriority; stock OK/Pass is the prompt.
+            if (joinerSeat() && joinMayAutoPassEmptyPhase()) {
+                return new PassVerdict("SEND", "join-red-empty-skip-phase");
+            }
             return new PassVerdict("BLOCK", "no-this-seat-input");
         }
         if (owner == null) return new PassVerdict("UNPINNED", "inputSeat-unknown");
@@ -5113,25 +5182,21 @@ public final class BattlefieldLive {
                 || mainWithLand() || localHasAvailableActions())) {
             return new PassVerdict("BLOCK", "own-main-legal");
         }
-        // His turn: GREEN / legal stops still show Pass. RED empty UP/DR
-        // auto-pass when the strip says don't-stop. Missing Tiny NAP-skip
-        // must BLOCK — 10-27x SEND then LockUI waited on her Input.
+        // His turn: GREEN / legal stops still show Pass. RED empty skippable
+        // steps (upkeep, draw, end step, …) auto-pass. Do not wait on the
+        // two-human Tiny NAP seed — dedicated Join never has that host match.
         if (kind == SeatPrompt.PASS && isThisSeat(engineTurnPlayer())) {
             if (thisSeatRedEmptyUpkeepOrDraw()) {
-                if (!remoteNapSkipSeeded) {
-                    return new PassVerdict("BLOCK", "own-turn-show-pass no-remote-nap-skip");
-                }
-                return new PassVerdict("SEND", "this-seat-red-empty-up-dr");
+                return new PassVerdict("SEND", "this-seat-red-empty-skip-phase");
             }
             return new PassVerdict("BLOCK", "own-turn-show-pass");
         }
         if (!ownMainPhase() && heCanRespondNow()) {
             return new PassVerdict("HIDE", "his-response");
         }
-        // Her turn: his RED / no-stop empty UP/DR NAP auto-passes. The draw
-        // event already happened — this is only the empty priority window.
-        if (kind == SeatPrompt.PASS && otherHumanHasTheTurn() && thisSeatRedEmptyUpkeepOrDraw()) {
-            return new PassVerdict("SEND", "nap-her-red-empty-up-dr");
+        // Their turn: his RED / no-stop empty skippable NAP auto-passes.
+        if (kind == SeatPrompt.PASS && !isThisSeat(engineTurnPlayer()) && thisSeatRedEmptyUpkeepOrDraw()) {
+            return new PassVerdict("SEND", "nap-red-empty-skip-phase");
         }
         if (asksSomething(gui == null ? null : gui.prompt)) {
             return new PassVerdict("BLOCK", "prompt-asks");
@@ -5400,6 +5465,9 @@ public final class BattlefieldLive {
             if (pregameChoice()) return false;
             if (ownMainPhase() && (mainWithLand() || livePlayableNow())) return false;
             if (gui.isCombatDeclareAttackersInput() || gui.isCombatDeclareBlockersInput()) return true;
+            if (thisSeatRedEmptyUpkeepOrDraw() && (thisSeatHoldsPriority() || (gui.okEnabled && guestPassPriorityPrompt()))) {
+                return true;
+            }
             return thisSeatHoldsPriority();
         }
         if (thisSeatHoldsPriority()) {
@@ -7949,6 +8017,8 @@ public final class BattlefieldLive {
     static final class Face {
         CardView view;
         String name = "";
+        String imageKey = "";
+        String typeLine = "";
         boolean faceUp, faceDown, hiddenBack, foretold, tapped, token, sick, attacking, blocking, battlefield, marked, playable;
         /** Attackers this card is assigned to block. Empty until Forge records the block. */
         int[] blockAttackerIds = new int[0];
@@ -8143,7 +8213,7 @@ public final class BattlefieldLive {
         synchronized (yieldLock) {
             row[step] = yield;
         }
-        if (yours) publishThisSeatStops();
+        publishThisSeatStops();
     }
 
     private boolean phaseYields(boolean yours, int step) {
@@ -9243,6 +9313,8 @@ public final class BattlefieldLive {
     /**
      * One mask per mana he can spend: floating mana, plus one activation of each untapped source.
      * A source that can produce more than one color still counts as one mana of either color.
+     * Filter lands and signets ({@code {1}, {T}} or hybrid-cost two-mana) fold in when another
+     * free source can pay their cost without stealing an unrelated color.
      */
     private static List<Integer> spendableMana(Player you) {
         List<Integer> masks = new ArrayList<>();
@@ -9252,10 +9324,56 @@ public final class BattlefieldLive {
             int mask = mana.getColor() & 0xFF;
             masks.add(mask == 0 ? ManaAtom.COLORLESS : mask);
         }
+        List<BattlefieldManaPool.Filter> filters = new ArrayList<>();
         for (Card card : you.getCardsIn(ZoneType.Battlefield)) {
-            masks.addAll(sourceMana(card, you));
+            List<Integer> free = sourceMana(card, you);
+            masks.addAll(free);
+            BattlefieldManaPool.Filter filter = paidManaFilter(card, you, free);
+            if (filter != null) filters.add(filter);
         }
-        return masks;
+        return BattlefieldManaPool.withFilters(masks, filters);
+    }
+
+    /**
+     * Net-positive paid mana ability (Shadowblood Ridge, Signet, Graven Cairns).
+     * {@code free} is the 0-cost activation from the same card, dropped if the filter is used.
+     */
+    private static BattlefieldManaPool.Filter paidManaFilter(Card card, Player you, List<Integer> free) {
+        if (card == null) return null;
+        SpellAbility best = null;
+        int bestNet = 0;
+        for (SpellAbility ability : card.getManaAbilities()) {
+            if (ability == null || ability.getManaPart() == null) continue;
+            Cost cost = ability.getPayCosts();
+            if (cost == null || !cost.hasManaCost() || cost.hasSpecificCostType(CostSacrifice.class)) continue;
+            try {
+                ability.setActivatingPlayer(you);
+                if (!ability.canPlay()) continue;
+            } catch (RuntimeException skipped) {
+                continue;
+            }
+            int net = ComputerUtilMana.netManaFromAbility(ability);
+            if (net <= 0) continue;
+            if (best == null || net > bestNet) {
+                best = ability;
+                bestNet = net;
+            }
+        }
+        if (best == null) return null;
+        List<Integer> produced = activationMasks(best);
+        if (produced.isEmpty()) return null;
+        ManaCost mana = best.getPayCosts().getTotalMana();
+        if (mana == null || mana.isNoCost() || mana.countX() > 0) return null;
+        BattlefieldManaPool.Filter filter = new BattlefieldManaPool.Filter();
+        filter.produced = produced;
+        filter.generic = Math.max(0, mana.getGenericCost());
+        for (ManaCostShard shard : mana) {
+            if (shard == null || shard == ManaCostShard.X) return null;
+            int mask = shard.getColorMask() & 0xFF;
+            if (mask != 0 && !shard.isGeneric()) filter.colored.add(mask);
+        }
+        if (!free.isEmpty()) filter.dropFree = free.get(0);
+        return filter;
     }
 
     private static List<Integer> sourceMana(Card card, Player you) {
@@ -9509,10 +9627,14 @@ public final class BattlefieldLive {
             IGameController controller = seatController();
             if (controller == null) return;
             PlayerView you = human;
+            PlayerView them = opponent;
             for (PhaseType phase : PhaseType.values()) {
                 int step = enemyStripIndex(phase);
                 if (step < 0) continue;
                 controller.sendYieldUpdate(new YieldUpdate.SkipPhase(you, phase, phaseYields(true, step)));
+                if (them != null) {
+                    controller.sendYieldUpdate(new YieldUpdate.SkipPhase(them, phase, phaseYields(false, step)));
+                }
             }
             seatStopsSeeded = true;
         }
@@ -10235,19 +10357,26 @@ public final class BattlefieldLive {
         public boolean isUiSetToSkipPhase(PlayerView playerTurn, PhaseType phase) {
             if (retired()) return true;
             if (phase == null) return false;
-            boolean yours = playerTurn != null && isThisSeat(playerTurn);
-            // This window's Input must be created. skipPhase YES yours=true
-            // ate Steve's UPKEEP Input after Tiny ended (11:31:09 LockUI freeze).
-            if (yours) {
-                String skipKey = phase + "|yours|" + seatLine(playerTurn);
-                if (!skipKey.equals(skipPhaseLatch)) {
-                    skipPhaseLatch = skipKey;
-                    landTrace("skipPhase NO " + phase + " yours=true turn=" + seatLine(playerTurn) + " " + turnLine());
-                }
-                return false;
-            }
             int step = enemyStripIndex(phase);
             if (step < 0) return false;
+            boolean yours = playerTurn != null && isThisSeat(playerTurn);
+            if (yours) {
+                // Two-human host: engine-skip of Steve's own steps ate his Input
+                // after Tiny ended (LockUI freeze). Dedicated Join and local vs-AI
+                // have no second local human — honor the strip.
+                if (otherHumanOnThisHost()) {
+                    String skipKey = phase + "|yours|" + seatLine(playerTurn);
+                    if (!skipKey.equals(skipPhaseLatch)) {
+                        skipPhaseLatch = skipKey;
+                        landTrace("skipPhase NO " + phase + " yours=true two-human-host " + turnLine());
+                    }
+                    return false;
+                }
+                if (!phaseYields(true, step)) return false;
+                landTrace("skipPhase YES " + phase + " yours=true turn=" + seatLine(playerTurn) + " " + turnLine());
+                dwellStep(playerTurn, phase);
+                return true;
+            }
             if (!enemyStripAppliesTo(playerTurn)) return false;
             if (!phaseYields(false, step)) return false;
             landTrace("skipPhase YES " + phase + " yours=false turn=" + seatLine(playerTurn) + " " + turnLine());

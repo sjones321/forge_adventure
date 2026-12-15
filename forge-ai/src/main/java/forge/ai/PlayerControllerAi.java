@@ -799,14 +799,41 @@ public class PlayerControllerAi extends PlayerController {
         if (player.getCardsIn(ZoneType.Hand).isEmpty()) {
             return true;
         }
-        if (LlmOpponent.isActive()) {
-            Boolean keep = LlmOpponent.runWithDecisionBudget("mulligan",
-                    () -> LlmOpponent.chooseKeepHand(player, cardsToReturn));
-            if (keep != null) {
-                return keep;
+
+        Boolean decided = null;
+
+        // Deck-guide field rules (Prototype 1) before LLM / stock Forge AI.
+        Boolean guideKeep = forge.ai.deckguide.DeckGuideAdvisor.adviseMulliganKeep(
+                player, firstPlayer, cardsToReturn);
+        if (guideKeep != null) {
+            decided = guideKeep;
+        } else {
+            // Generic Commander mulligan (0–1 / 6+ lands) — A/B via -Dforge.ai.genericCommander=false
+            Boolean genericKeep = GenericCommanderAi.adviseMulliganKeep(player, cardsToReturn);
+            if (genericKeep != null) {
+                decided = genericKeep;
+            } else if (LlmOpponent.isActive()) {
+                Boolean keep = LlmOpponent.runWithDecisionBudget("mulligan",
+                        () -> LlmOpponent.chooseKeepHand(player, cardsToReturn));
+                if (keep != null) {
+                    decided = keep;
+                }
+            }
+            if (decided == null) {
+                decided = !ComputerUtil.wantMulligan(player, cardsToReturn);
             }
         }
-        return !ComputerUtil.wantMulligan(player, cardsToReturn);
+
+        // Hard Commander London floor: never mulligan into fewer than 5 after bottoming —
+        // overrides deck-guide / generic / LLM / stock. Own switch (default on), independent
+        // of forge.ai.genericCommander so A/B stock runs still cannot suicide-mulligan.
+        if (Boolean.FALSE.equals(decided)
+                && GenericCommanderAi.shouldForceKeepMulliganFloor(player, cardsToReturn)) {
+            forge.ai.deckguide.CommanderCastDiag.noteGuideDecision(
+                    "mulligan", null, "keep_floor", true);
+            return true;
+        }
+        return Boolean.TRUE.equals(decided);
     }
 
     @Override
@@ -816,7 +843,13 @@ public class PlayerControllerAi extends PlayerController {
         int numLandsDesired = (player.getStartingHandSize() - cardsToReturn) / 2;
 
         CardCollection toReturn = new CardCollection();
-        for (int i = 0; i < cardsToReturn; i++) {
+        // Deck-guide bottoming priorities first; stock AI fills any remainder.
+        CardCollection guideBottom = forge.ai.deckguide.DeckGuideAdvisor.adviseBottom(player, hand, cardsToReturn);
+        if (guideBottom != null && !guideBottom.isEmpty()) {
+            toReturn.addAll(guideBottom);
+        }
+
+        for (int i = toReturn.size(); i < cardsToReturn; i++) {
             hand.removeAll(toReturn);
 
             CardCollection landsInHand = CardLists.filter(hand, CardPredicates.LANDS);

@@ -92,6 +92,18 @@ public final class Main {
         // Start splash screen first, then data models, then controller.
         if (args.length == 0) {
             Singletons.initializeOnce(true);
+            // Deck-guide AI: prefer DECK_GUIDES_DIR / Forge decks; logs under USER_DIR/ai-logs.
+            String guidesPref = "";
+            try {
+                guidesPref = forge.model.FModel.getPreferences()
+                        .getPref(forge.localinstance.properties.ForgePreferences.FPref.DECK_GUIDES_DIR);
+            } catch (Exception ignored) {
+                // preferences may not be ready in some modes
+            }
+            forge.ai.deckguide.DeckGuidePaths.applyRuntimeConfig(
+                    guidesPref,
+                    forge.localinstance.properties.ForgeConstants.DECK_BASE_DIR,
+                    forge.localinstance.properties.ForgeConstants.USER_DIR);
 
             // Controller can now step in and take over.
             Singletons.getControl().initialize();
@@ -109,7 +121,8 @@ public final class Main {
                 break;
 
             case "server":
-                System.out.println("Dedicated server mode.\nNot implemented.");
+                // Blocks until shutdown for a live listen loop; --help returns immediately.
+                DedicatedServer.run(args);
                 break;
 
             default:

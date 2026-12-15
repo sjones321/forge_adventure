@@ -72,6 +72,11 @@ final class XCostMath {
         return leftover;
     }
 
+    /** True when {@code mana} can pay {@code cost} with no leftover requirement. */
+    static boolean canPay(List<Integer> mana, ManaCost cost) {
+        return leftoverAfterPaying(mana, cost, false) != null;
+    }
+
     /**
      * How many mana remain after paying {@code cost}.
      * @param skipX when true, X shards are ignored (caller wants leftover for X)

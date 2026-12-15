@@ -6595,8 +6595,8 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
     }
 
     private float clampPickScroll(List<BattlefieldDecks.Choice> rows, float colW, float colH, float scroll) {
-        float max = Math.max(0f, columnContent(rows, colW) - Math.max(40f, colH - 54f));
-        return Math.max(0f, Math.min(max, scroll));
+        // Y-up: scroll 0 = first deck at the top; larger scroll moves content up (see BattlefieldLayout).
+        return BattlefieldLayout.clampPickColumnScroll(scroll, columnContent(rows, colW), colH);
     }
 
     private float columnContent(List<BattlefieldDecks.Choice> rows, float colW) {
@@ -6743,8 +6743,9 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
             float x, float listBottom, float colW, float listTop, List<float[]> hits) {
         List<float[]> laid = new ArrayList<>();
         float textW = Math.max(40f, colW - 28f);
-        float rowsTop = listTop - 54f;
-        float rowTop = rowsTop - scroll;
+        float rowsTop = listTop - BattlefieldLayout.PICK_COLUMN_TITLE;
+        // Y-up: larger scroll moves rows up so later decks enter from the bottom (not into empty space above).
+        float rowTop = rowsTop + scroll;
         for (int i = 0; i < rows.size(); i++) {
             BattlefieldDecks.Choice choice = rows.get(i);
             String label = choice == null || choice.label == null ? "" : choice.label;
@@ -6763,7 +6764,7 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
                     });
                 }
             }
-            rowTop = bottom - 8f;
+            rowTop = bottom - BattlefieldLayout.PICK_COLUMN_ROW_GAP;
         }
         return laid;
     }
@@ -6788,8 +6789,8 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
     private void drawColumnLabels(List<BattlefieldDecks.Choice> rows, float scroll,
             float x, float listBottom, float colW, float listTop) {
         float textW = Math.max(40f, colW - 28f);
-        float rowsTop = listTop - 54f;
-        float rowTop = rowsTop - scroll;
+        float rowsTop = listTop - BattlefieldLayout.PICK_COLUMN_TITLE;
+        float rowTop = rowsTop + scroll;
         batch.flush();
         Gdx.gl.glEnable(GL20.GL_SCISSOR_TEST);
         HdpiUtils.glScissor((int) x, (int) listBottom, (int) Math.max(1f, colW), (int) Math.max(1f, rowsTop - listBottom));
@@ -6802,7 +6803,7 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
                 stackFont.setColor(Color.WHITE);
                 stackFont.draw(batch, label, x + 14f, rowTop - 8f, textW, Align.left, true);
             }
-            rowTop = bottom - 8f;
+            rowTop = bottom - BattlefieldLayout.PICK_COLUMN_ROW_GAP;
         }
         batch.flush();
         Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);
@@ -7934,9 +7935,10 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         perm.token = face.token;
         perm.typeLine = typeLineOf(face.view);
         perm.lore = loreOf(face.view);
+        perm.imageKey = face.imageKey == null ? "" : face.imageKey;
         if (face.faceUp) {
             if (nameChanged) perm.tex = null;
-            Texture art = face.token ? tokenTextureFor(face.name) : textureFor(face.name);
+            Texture art = face.token ? tokenTextureFor(face.name, face.imageKey) : textureFor(face.name);
             if (art != null) perm.tex = art;
         }
         perm.forgeCard = face.view;
@@ -7996,7 +7998,8 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         perm.token = face.token;
         perm.typeLine = typeLineOf(face.view);
         perm.lore = loreOf(face.view);
-        perm.tex = face.faceUp ? (face.token ? tokenTextureFor(face.name) : textureFor(face.name)) : null;
+        perm.tex = face.faceUp ? (face.token ? tokenTextureFor(face.name, face.imageKey) : textureFor(face.name)) : null;
+        perm.imageKey = face.imageKey == null ? "" : face.imageKey;
         perm.forgeCard = face.view;
         perm.keywords = face.keywords;
         perm.status = face.status == null ? java.util.List.of() : face.status;
@@ -11162,6 +11165,9 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         batch.setColor(Color.WHITE);
         if (p.tex == null && p.alpha >= 0.25f && p.name != null && !p.name.isBlank()) {
             drawFittedName(p.name, p.cx, p.cy, cw * (p.token ? 0.72f : 1f));
+            if (p.token && p.typeLine != null && !p.typeLine.isBlank()) {
+                drawFittedName(p.typeLine, p.cx, p.cy - ch * 0.16f, cw * 0.68f);
+            }
         }
         } finally {
             p.cy -= bob;
@@ -14464,17 +14470,25 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
 
     /** Arched token tile. Token scans live in Cache\\pics\\tokens; a miss queues one fetch. */
     private Texture tokenTextureFor(String name) {
+        return tokenTextureFor(name, null);
+    }
+
+    private Texture tokenTextureFor(String name, String imageKey) {
+        if (BattlefieldTokenArt.usesCardArt(imageKey)) {
+            return textureFor(name);
+        }
         if (name == null || name.isBlank()) return null;
-        String key = name + "\u0000token";
+        String key = ((imageKey != null && !imageKey.isBlank()) ? imageKey : name) + "\u0000token";
+        if (zoneArtMiss.contains(key)) return null;
         Texture cached = zoneArt.get(key);
         if (cached != null) return cached;
-        Path scan = findNamedTokenScan(name);
+        Path scan = findNamedTokenScan(name, imageKey);
         if (scan == null) {
-            if (BattlefieldPics.tokenFailed(name)) {
+            if (BattlefieldPics.tokenFailed(name, imageKey)) {
                 zoneArtMiss.add(key);
-                return textureFor(name);
+                return null;
             }
-            BattlefieldPics.wantToken(name);
+            BattlefieldPics.wantToken(name, imageKey);
             return null;
         }
         try {
@@ -14483,7 +14497,7 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
             return tex;
         } catch (RuntimeException failed) {
             zoneArtMiss.add(key);
-            return textureFor(name);
+            return null;
         }
     }
 
@@ -14553,10 +14567,18 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
     }
 
     static boolean hasTokenScan(String name) {
-        return findNamedTokenScan(name) != null;
+        return hasTokenScan(name, null);
+    }
+
+    static boolean hasTokenScan(String name, String imageKey) {
+        return findNamedTokenScan(name, imageKey) != null;
     }
 
     static void scansChanged(String name) {
+        scansChanged(name, null);
+    }
+
+    static void scansChanged(String name, String imageKey) {
         synchronized (SCAN_LOCK) {
             scanIndex = null;
             tokenIndex = null;
@@ -14572,6 +14594,9 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
                     proto.zoneArtMiss.remove(stem + "\u0000token");
                 }
             }
+            if (imageKey != null && !imageKey.isBlank()) {
+                proto.zoneArtMiss.remove(imageKey + "\u0000token");
+            }
         }
     }
 
@@ -14580,6 +14605,19 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
     }
 
     private static Path findNamedTokenScan(String name) {
+        return findNamedTokenScan(name, null);
+    }
+
+    private static Path findNamedTokenScan(String name, String imageKey) {
+        Map<String, Path> index;
+        synchronized (SCAN_LOCK) {
+            if (tokenIndex == null) tokenIndex = indexPicRoots(picRoots("tokens"));
+            index = tokenIndex;
+        }
+        for (String stem : BattlefieldTokenArt.lookupStems(name, imageKey)) {
+            Path path = index.get(scanKey(stem));
+            if (path != null && HandPrototype.isCardScan(path)) return path;
+        }
         Path hit = lookupScan(name, true);
         if (hit != null || name == null) return hit;
         String folded = name.toLowerCase(Locale.ROOT);
@@ -14710,6 +14748,9 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         if (!printed.equals(stem)) putLargerScan(index, printed, file, size);
         int gap = printed.indexOf("  ");
         if (gap > 0) putLargerScan(index, printed.substring(0, gap).trim(), file, size);
+        for (String alias : BattlefieldTokenArt.indexAliases(stem)) {
+            if (!alias.equals(stem)) putLargerScan(index, alias, file, size);
+        }
     }
 
     private static void putLargerScan(Map<String, Path> index, String key, Path file, long size) {
@@ -14832,6 +14873,8 @@ public final class BattlefieldPrototype extends ApplicationAdapter {
         boolean equipment;
         /** Token tile uses an arched top. Real cards stay rectangular. */
         boolean token;
+        /** Forge {@code t:} / {@code c:} image key when the CardView carries one. */
+        String imageKey = "";
         /** Set when this aura or equipment is attached to a permanent on the board. */
         Perm auraHost;
         boolean tucked;

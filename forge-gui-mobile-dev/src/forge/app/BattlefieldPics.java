@@ -111,61 +111,88 @@ final class BattlefieldPics {
     }
 
     static boolean tokenFailed(String name) {
+        return tokenFailed(name, null);
+    }
+
+    static boolean tokenFailed(String name, String imageKey) {
+        if (imageKey != null && failed.contains(fold(imageKey))) return true;
         return name != null && failed.contains(tokenKey(name));
     }
 
     static void wantToken(String name) {
-        wantToken(name, null);
+        wantToken(name, null, null);
     }
 
-    /** Printed name on the tile, plus Forge's t: key when the match has one. */
     static void wantToken(String name, String imageKey) {
+        wantToken(name, imageKey, null);
+    }
+
+    /** Printed name on the tile, plus Forge's t:/c: key when the CardView has one. */
+    static void wantToken(String name, String imageKey, String typeLine) {
+        if (BattlefieldTokenArt.usesCardArt(imageKey)) {
+            want(name);
+            return;
+        }
         if (name == null || name.isBlank()) return;
-        String key = tokenKey(name);
+        String key = imageKey != null && !imageKey.isBlank() ? fold(imageKey) : tokenKey(name);
         if (failed.contains(key) || queued.contains(key)) return;
-        if (BattlefieldPrototype.hasTokenScan(name)) return;
+        if (BattlefieldPrototype.hasTokenScan(name, imageKey)) return;
         queued.add(key);
         pending.incrementAndGet();
         askForgeToken(name, imageKey);
-        WORK.execute(() -> fetchToken(name, key));
+        WORK.execute(() -> fetchToken(name, imageKey, typeLine, key));
     }
 
     static void arrived(Path file) {
-        if (file != null) arrivedName(file.getFileName().toString());
+        if (file != null) arrivedName(file.getFileName().toString(), null);
     }
 
     private static void arrivedName(String name) {
+        arrivedName(name, null);
+    }
+
+    private static void arrivedName(String name, String imageKey) {
         failed.remove(fold(name));
         failed.remove(tokenKey(name));
+        if (imageKey != null) failed.remove(fold(imageKey));
         post(() -> {
-            BattlefieldPrototype.scansChanged(name);
+            BattlefieldPrototype.scansChanged(name, imageKey);
             say();
         });
     }
 
-    private static void fetchToken(String name, String key) {
+    private static void fetchToken(String name, String imageKey, String typeLine, String key) {
         try {
-            if (BattlefieldPrototype.hasTokenScan(name)) {
-                arrivedName(name);
+            if (BattlefieldPrototype.hasTokenScan(name, imageKey)) {
+                arrivedName(name, imageKey);
                 return;
             }
-            Path dest = tokenDestFor(name);
+            Path dest = tokenDestFor(name, imageKey);
             if (Files.isRegularFile(dest) && Files.size(dest) > 20_000L) {
-                arrivedName(name);
+                arrivedName(name, imageKey);
                 return;
             }
-            String imageUrl = scryfallTokenImage(name);
-            if (imageUrl == null) imageUrl = namedImageUrl(name);
-            if (imageUrl == null) {
-                failed.add(key);
-                return;
+            boolean saved = false;
+            for (String url : BattlefieldTokenArt.scryfallDirectUrls(imageKey)) {
+                try {
+                    if (url != null && saveUrl(url, dest)) {
+                        saved = true;
+                        break;
+                    }
+                } catch (Exception ignored) {
+                    /* try t-set vs set, then search */
+                }
             }
-            if (!saveUrl(imageUrl, dest)) {
+            if (!saved) {
+                String imageUrl = scryfallTokenImage(name, imageKey, typeLine);
+                if (imageUrl != null) saved = saveUrl(imageUrl, dest);
+            }
+            if (!saved) {
                 failed.add(key);
                 return;
             }
             got.incrementAndGet();
-            arrivedName(name);
+            arrivedName(name, imageKey);
         } catch (Exception failedDownload) {
             System.err.println("Token picture: " + name + " — " + failedDownload.getMessage());
             failed.add(key);
@@ -176,27 +203,26 @@ final class BattlefieldPics {
     }
 
     /**
-     * Forge's t: key (script|set|collector) writes the official token file.
-     * The board still wants the printed-name file from {@link #fetchToken}.
+     * Forge's t: key (script|set|collector) writes the official token file
+     * ({@code set/cn_script.jpg}). Lookup now matches that path.
      */
     private static void askForgeToken(String name, String imageKey) {
-        if (imageKey == null || !imageKey.startsWith("t:") || !imageKey.contains("|")) return;
+        if (!BattlefieldTokenArt.isTokenKey(imageKey) || !imageKey.contains("|")) return;
         try {
             if (GuiBase.getInterface() == null) return;
             ImageFetcher fetcher = GuiBase.getInterface().getImageFetcher();
             if (fetcher == null) return;
-            fetcher.fetchImage(imageKey, () -> arrivedName(name));
+            fetcher.fetchImage(imageKey, () -> arrivedName(name, imageKey));
         } catch (RuntimeException ignored) {
-            /* Scryfall-by-name still runs. */
+            /* Direct Scryfall fetch still runs. */
         }
     }
 
-    private static String scryfallTokenImage(String name) throws Exception {
-        String printed = tokenPrinted(name);
-        String q = "type:token name:\"" + printed.replace("\"", "") + "\"";
+    private static String scryfallTokenImage(String name, String imageKey, String typeLine) throws Exception {
+        String q = BattlefieldTokenArt.scryfallSearchQuery(name, imageKey, typeLine);
         String url = "https://api.scryfall.com/cards/search?q="
                 + URLEncoder.encode(q, StandardCharsets.UTF_8)
-                + "&unique=art&order=released&dir=desc";
+                + "&unique=prints&order=released&dir=desc";
         String body = readText(url);
         if (body == null || body.isBlank()) return null;
         JsonObject root;
@@ -207,9 +233,13 @@ final class BattlefieldPics {
         }
         if (!root.has("data") || !root.get("data").isJsonArray()) return null;
         JsonArray data = root.getAsJsonArray("data");
+        String printed = fold(BattlefieldTokenArt.printedOf(name));
+        BattlefieldTokenArt.KeyParts parts = BattlefieldTokenArt.parse(imageKey);
+        String wantSet = parts != null && parts.set() != null ? parts.set().toLowerCase(Locale.ROOT) : null;
+        String wantCn = parts != null ? parts.collector() : null;
         String exact = null;
+        String setHit = null;
         String any = null;
-        String want = fold(printed);
         for (JsonElement el : data) {
             if (el == null || !el.isJsonObject()) continue;
             JsonObject card = el.getAsJsonObject();
@@ -218,18 +248,19 @@ final class BattlefieldPics {
             String img = imageUri(card);
             if (img == null) continue;
             if (any == null) any = img;
-            if (fold(tokenPrinted(cardName)).equals(want)) {
-                exact = img;
-                break;
+            String set = card.has("set") && card.get("set").isJsonPrimitive()
+                    ? card.get("set").getAsString().toLowerCase(Locale.ROOT) : "";
+            String cn = card.has("collector_number") && card.get("collector_number").isJsonPrimitive()
+                    ? card.get("collector_number").getAsString() : "";
+            boolean nameHit = fold(BattlefieldTokenArt.printedOf(cardName)).equals(printed);
+            if (wantSet != null && (set.equals(wantSet) || set.equals("t" + wantSet))) {
+                if (wantCn != null && wantCn.equalsIgnoreCase(cn)) return img;
+                if (setHit == null) setHit = img;
             }
+            if (nameHit && exact == null) exact = img;
         }
+        if (setHit != null) return setHit;
         return exact != null ? exact : any;
-    }
-
-    private static String namedImageUrl(String name) {
-        return "https://api.scryfall.com/cards/named?exact="
-                + URLEncoder.encode(tokenPrinted(name), StandardCharsets.UTF_8)
-                + "&format=image&version=normal";
     }
 
     private static String imageUri(JsonObject card) {
@@ -304,13 +335,25 @@ final class BattlefieldPics {
         return true;
     }
 
-    private static Path tokenDestFor(String name) {
-        String stem = ImageUtil.toMWSFilename(tokenPrinted(name));
-        if (stem == null || stem.isBlank()) stem = tokenPrinted(name).replace('/', ' ');
-        return tokensDir().resolve(stem + ".fullborder.jpg");
+    private static Path tokenDestFor(String name, String imageKey) {
+        String relative = BattlefieldTokenArt.destRelative(name, imageKey);
+        Path base = tokensDir();
+        Path dest = base.resolve(relative).normalize();
+        if (!dest.startsWith(base)) dest = base.resolve(relative.replace('/', '_').replace('\\', '_'));
+        return dest;
     }
 
     static Path tokensDir() {
+        try {
+            String dir = forge.localinstance.properties.ForgeConstants.CACHE_TOKEN_PICS_DIR;
+            if (dir != null && !dir.isBlank()) {
+                Path path = Path.of(dir);
+                Files.createDirectories(path);
+                return path;
+            }
+        } catch (Throwable ignored) {
+            /* prefs not up yet */
+        }
         String local = System.getenv("LOCALAPPDATA");
         if (local != null && !local.isBlank()) {
             Path dir = Path.of(local, "Forge", "Cache", "pics", "tokens");

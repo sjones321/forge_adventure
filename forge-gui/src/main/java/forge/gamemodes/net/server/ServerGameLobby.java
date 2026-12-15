@@ -76,6 +76,33 @@ public final class ServerGameLobby extends GameLobby implements IHasForgeLog {
     }
 
     /**
+     * Dedicated headless server lobby: every human seat is {@link LobbySlotType#OPEN}
+     * for remote Join clients. There is no {@link LobbySlotType#LOCAL} host seat.
+     *
+     * @param seatCount number of seats (2–4 for Phase 1; capped by {@link #getSlotLimit()})
+     */
+    public static ServerGameLobby createDedicated(final int seatCount) {
+        if (seatCount < 2) {
+            throw new IllegalArgumentException("Dedicated lobby needs at least 2 seats, got " + seatCount);
+        }
+        final ServerGameLobby lobby = new ServerGameLobby();
+        final LobbySlot seat0 = lobby.getSlot(0);
+        seat0.setType(LobbySlotType.OPEN);
+        seat0.setName(StringUtils.EMPTY);
+        seat0.setIsReady(false);
+        seat0.setDeck(null);
+        // Seat 1 is already OPEN from the constructor.
+        for (int i = 2; i < seatCount; i++) {
+            lobby.addSlot();
+        }
+        // Drop any extra default seats beyond the requested count (ctor always creates 2).
+        while (lobby.getNumberOfSlots() > seatCount) {
+            lobby.removeSlot(lobby.getNumberOfSlots() - 1);
+        }
+        return lobby;
+    }
+
+    /**
      * Connect a player to the first available open slot.
      * This method is synchronized to prevent race conditions when multiple
      * clients connect simultaneously (which could assign the same slot to
