@@ -69,9 +69,14 @@ public class ManaPool extends ManaConversionMatrix implements Iterable<Mana> {
     }
     public final void addMana(final Iterable<Mana> manaList) {
         Set<MagicColor.Color> colors = EnumSet.noneOf(MagicColor.Color.class);
+        int addedCount = 0;
         for (final Mana m : manaList) {
             floatingMana.put(m.getColor(), m);
             colors.add(MagicColor.Color.fromByte(m.getColor()));
+            addedCount++;
+        }
+        if (addedCount > 0) {
+            forge.game.FullAiLog.onManaAdded(owner, addedCount);
         }
         if (!colors.isEmpty()) {
             owner.updateManaForView();

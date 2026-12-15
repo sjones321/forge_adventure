@@ -1,5 +1,7 @@
 package forge.ai.ability;
 
+import forge.ai.GenericRampAi;
+
 import java.util.Iterator;
 import java.util.List;
 
@@ -195,6 +197,11 @@ public class CounterAi extends SpellAbilityAi {
                     dontCounter = false;
                 }
             }
+        }
+
+        // Generic ramp AI: don't spend a counterspell card on a pure ramp spell (land ramp, mana rock).
+        if (!dontCounter && GenericRampAi.isRampSpellToSpareFromCounter(tgtSA)) {
+            dontCounter = true;
         }
 
         // Should ALWAYS counter if it doesn't spend a card, otherwise it wastes an opportunity
