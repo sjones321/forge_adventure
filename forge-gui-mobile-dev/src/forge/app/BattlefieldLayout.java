@@ -27,6 +27,19 @@ public final class BattlefieldLayout {
     public static final float ATTACK_LINE_FRAC = 0.5f;
     /** Clear split between the two battlefronts. Top is the enemy. Bottom is you. */
     public static final float DIVIDER_FRAC = 0.5f;
+    /**
+     * Split when his board is the big half (SpellTable-style single window).
+     * Opponent keeps a readable strip; he gets the rest.
+     */
+    public static final float DIVIDER_YOU_BIG = 0.32f;
+    /** Split when the opponent board is the big half. */
+    public static final float DIVIDER_OPP_BIG = 0.68f;
+    /**
+     * Runtime divider / solo focus for split-flip and opponent pop-out windows.
+     * Null solo = both halves. YOU = main window shows only him. OPPONENT = opp window.
+     */
+    private static volatile float activeDividerFrac = DIVIDER_FRAC;
+    private static volatile Side soloSide = null;
     /** Generous snap radius for tremor-friendly drops, as a fraction of H. */
     public static final float SNAP_RADIUS_FRAC = 0.14f;
     public static final float ATTACK_SLIDE_FRAC = 0.05f;
@@ -442,6 +455,10 @@ public final class BattlefieldLayout {
     public static final float LAND_TILE_SCALE = 0.80f;
     /** Smallest land scale. Still a clickable tile, not a pip. */
     public static final float LAND_MIN_SCALE = 0.28f;
+    /** Smallest A/E tile. Prefer wrap over burying neighbours. */
+    public static final float AE_MIN_SCALE = 0.28f;
+    /** Air between A/E piles in the life-right band. */
+    public static final float AE_GAP = 8f;
     /** Extra air between tilted lands at low count, so a 15-degree lean stays readable. */
     public static final float LAND_TILT_GAP = 10f;
     /**
@@ -894,11 +911,21 @@ public final class BattlefieldLayout {
      * in the land bed. Emblems stay the small row beside life.
      */
     public static FieldBox aePocket(float windowW, float windowH, Side side) {
-        return aePocket(windowW, windowH, side, Float.NaN);
+        return aePocket(windowW, windowH, side, Float.NaN, 1, 0, Float.NaN, Float.NaN);
     }
 
     public static FieldBox aePocket(float windowW, float windowH, Side side, float occupiedRight) {
-        return lifeRightBand(windowW, windowH, side, occupiedRight);
+        return aePocket(windowW, windowH, side, occupiedRight, 1, 0, Float.NaN, Float.NaN);
+    }
+
+    /**
+     * A/E pocket tall enough for {@code aePiles} after shrink/wrap, and clear of a
+     * multi-row land block when {@code landPiles} is set.
+     */
+    public static FieldBox aePocket(float windowW, float windowH, Side side, float occupiedRight,
+                                    int aePiles, int landPiles, float landLaneLeft, float landLaneRight) {
+        return lifeRightBand(windowW, windowH, side, occupiedRight, aePiles, landPiles,
+                landLaneLeft, landLaneRight);
     }
 
     /**
@@ -911,6 +938,11 @@ public final class BattlefieldLayout {
      * already sit on this life-right lane, or {@code NaN} when the lane is empty.
      */
     public static FieldBox lifeRightBand(float windowW, float windowH, Side side, float occupiedRight) {
+        return lifeRightBand(windowW, windowH, side, occupiedRight, 1, 0, Float.NaN, Float.NaN);
+    }
+
+    public static FieldBox lifeRightBand(float windowW, float windowH, Side side, float occupiedRight,
+                                         int aePiles, int landPiles, float landLaneLeft, float landLaneRight) {
         float safeW = Math.max(windowW, 1f);
         float safeH = Math.max(windowH, 1f);
         boolean you = side != Side.OPPONENT;
@@ -922,13 +954,21 @@ public final class BattlefieldLayout {
         float right = Math.min(planeswalkerPocketLeft(safeW) - 8f,
                 safeW - CLUSTER_MARGIN - ACTION_COL_W - 8f);
         if (right < left + 48f) right = left + 48f;
-        float fullH = planeswalkerCardHeight(safeH);
+        float fullW = boardTileWidth(safeH);
+        float fullH = boardTileHeight(safeH);
+        float availW = Math.max(36f, right - left - 8f);
+        float handTop = HandLayout.REST_TOP_FRAC * safeH;
+        float stripFloor = safeH - STRIP_EDGE_GAP - CLUSTER_CHIP_H - 6f;
+        float creatureFloor = yourCreatureOuter(safeH);
+        float creatureCeil = creatureOuterEdge(safeH, Side.OPPONENT, landPiles, landLaneLeft, landLaneRight);
+        float maxH = you
+                ? Math.max(40f, creatureFloor - handTop - 12f)
+                : Math.max(40f, stripFloor - creatureCeil - 12f);
+        AeFit fit = fitAePiles(Math.max(1, aePiles), fullW, fullH, availW, maxH);
+        float need = aeBlockHeight(fit, fullH);
         float bottom;
         float top;
         if (you) {
-            float handTop = HandLayout.REST_TOP_FRAC * safeH;
-            float creatureFloor = yourCreatureOuter(safeH);
-            float need = Math.min(fullH + 8f, Math.max(40f, creatureFloor - handTop - 12f));
             float mid = life.y;
             bottom = mid - need / 2f;
             top = mid + need / 2f;
@@ -942,9 +982,6 @@ public final class BattlefieldLayout {
                 if (bottom < handTop + 6f) bottom = handTop + 6f;
             }
         } else {
-            float stripFloor = safeH - STRIP_EDGE_GAP - CLUSTER_CHIP_H - 6f;
-            float creatureCeil = creatureOuterEdge(safeH, Side.OPPONENT);
-            float need = Math.min(fullH + 8f, Math.max(40f, stripFloor - creatureCeil - 12f));
             top = Math.min(stripFloor, life.y + life.h / 2f);
             bottom = top - need;
             if (bottom < creatureCeil + 6f) {
@@ -959,6 +996,17 @@ public final class BattlefieldLayout {
             top = mid + 18f;
         }
         return new FieldBox(left, right, bottom, top);
+    }
+
+    /** Height of the A/E block for a chosen fit. */
+    public static float aeBlockHeight(int piles, float laneW, float fullW, float fullH, float laneH) {
+        AeFit fit = fitAePiles(Math.max(1, piles), fullW, fullH, Math.max(36f, laneW), laneH);
+        return aeBlockHeight(fit, fullH);
+    }
+
+    private static float aeBlockHeight(AeFit fit, float fullH) {
+        float ch = fullH * fit.scale;
+        return fit.bands * ch + Math.max(0, fit.bands - 1) * AE_GAP;
     }
 
     /**
@@ -996,37 +1044,116 @@ public final class BattlefieldLayout {
         return aeTileInPocket(windowW, windowH, side, pileIndex, pileCount, copyIndex, copies, false, box);
     }
 
-    /** Cropped A/E tile packed from the center of the seat. */
+    /**
+     * Cropped A/E tile. Shrinks, then wraps to extra bands inside the pocket so
+     * unique fronts never pile on top of each other. Identical copies still feather.
+     */
     public static HandLayout.Pose aeTileInPocket(float windowW, float windowH, Side side,
                                                  int pileIndex, int pileCount, int copyIndex, int copies,
                                                  boolean tapped, FieldBox box) {
-        FieldBox seat = box != null ? box : aePocket(windowW, windowH, side);
+        FieldBox seat = box != null ? box : aePocket(windowW, windowH, side, Float.NaN, pileCount, 0,
+                Float.NaN, Float.NaN);
         int n = Math.max(1, pileCount);
         int i = Math.max(0, Math.min(pileIndex, n - 1));
         float fullW = boardTileWidth(windowH);
         float fullH = boardTileHeight(windowH);
         float availW = Math.max(36f, seat.width() - 8f);
         float availH = Math.max(28f, seat.height() - 4f);
-        float scale = 1f;
-        if (n * fullW + Math.max(0, n - 1) * 8f > availW) {
-            scale = (availW - Math.max(0, n - 1) * PILE_SLIVER) / Math.max(1f, n * fullW);
-        }
-        if (fullH > 1f && availH / fullH < scale) scale = availH / fullH;
-        if (scale > 1f) scale = 1f;
-        if (scale < 0.36f) scale = 0.36f;
-        float cw = fullW * scale;
-        float ch = fullH * scale;
-        float step = n <= 1 ? 0f : Math.min(cw + 8f, Math.max(PILE_SLIVER, (availW - cw) / (n - 1)));
-        float mid = seat.cx();
-        float cx = n <= 1 ? mid : mid + (i - (n - 1) / 2f) * step;
+        AeFit fit = fitAePiles(n, fullW, fullH, availW, availH);
+        float cw = fullW * fit.scale;
+        float ch = fullH * fit.scale;
+        int across = Math.max(1, fit.across);
+        int band = fit.bands <= 1 ? 0 : Math.min(fit.bands - 1, i / across);
+        int col = i - band * across;
+        int colsThis = Math.min(across, n - band * across);
+        if (colsThis < 1) colsThis = 1;
+        if (col >= colsThis) col = colsThis - 1;
+        float step = colsThis <= 1 ? 0f
+                : Math.min(cw + AE_GAP, Math.max(cw * 0.55f, (availW - cw) / (colsThis - 1)));
+        float used = colsThis <= 1 ? cw : (colsThis - 1) * step + cw;
+        float cx = seat.left + 4f + Math.max(0f, availW - used) * 0.5f + cw / 2f + col * step;
         if (cx - cw / 2f < seat.left + 4f) cx = seat.left + 4f + cw / 2f;
         if (cx + cw / 2f > seat.right - 4f) cx = seat.right - 4f - cw / 2f;
-        float cy = seat.cy();
+        boolean you = side != Side.OPPONENT;
+        float cy;
+        if (fit.bands <= 1) {
+            cy = seat.cy();
+        } else if (you) {
+            float pocketBottom = seat.bottom + 2f;
+            cy = pocketBottom + ch / 2f + band * (ch + AE_GAP);
+        } else {
+            float pocketTop = seat.top - 2f;
+            cy = pocketTop - ch / 2f - band * (ch + AE_GAP);
+        }
         if (cy + ch / 2f > seat.top - 2f) cy = seat.top - 2f - ch / 2f;
         if (cy - ch / 2f < seat.bottom + 2f) cy = seat.bottom + 2f + ch / 2f;
         float rot = tapped ? tappedRotation(side) : 0f;
         HandLayout.Pose home = new HandLayout.Pose(cx, cy, cw, ch, rot, 1f);
         return featherTowardMidline(home, copyIndex, copies, windowH, side);
+    }
+
+    /** Unique A/E fronts: shrink first, then wrap extra bands. Never stack distinct piles. */
+    private static final class AeFit {
+        int bands = 1;
+        int across = 1;
+        float scale = 1f;
+    }
+
+    private static AeFit fitAePiles(int count, float fullW, float fullH, float availW, float availH) {
+        int n = Math.max(1, count);
+        AeFit fit = new AeFit();
+        for (int bands = 1; bands <= n; bands++) {
+            int across = (n + bands - 1) / bands;
+            float roomH = availH;
+            if (Float.isNaN(roomH) || roomH < 8f) {
+                roomH = bands * fullH + Math.max(0, bands - 1) * AE_GAP;
+            }
+            float scale = aeUniqueScale(across, bands, fullW, fullH, availW, roomH);
+            float cw = fullW * scale;
+            float ch = fullH * scale;
+            float needW = across * cw + Math.max(0, across - 1) * AE_GAP;
+            float needH = bands * ch + Math.max(0, bands - 1) * AE_GAP;
+            fit.bands = bands;
+            fit.across = across;
+            fit.scale = scale;
+            boolean widthOk = needW <= Math.max(36f, availW) + 0.5f;
+            boolean heightOk = Float.isNaN(availH) || availH < 8f || needH <= availH + 0.5f;
+            if (widthOk && heightOk) break;
+        }
+        if (fit.scale > 1f) fit.scale = 1f;
+        if (fit.scale < AE_MIN_SCALE) fit.scale = AE_MIN_SCALE;
+        return fit;
+    }
+
+    private static float aeUniqueScale(int across, int bands, float fullW, float fullH,
+                                       float availW, float availH) {
+        int n = Math.max(1, across);
+        int rows = Math.max(1, bands);
+        float scale = 1f;
+        float widthNeed = n * fullW + Math.max(0, n - 1) * AE_GAP;
+        if (widthNeed > availW && fullW > 1f) {
+            scale = (availW - Math.max(0, n - 1) * AE_GAP) / (n * fullW);
+        }
+        if (!Float.isNaN(availH) && availH > 8f && fullH > 1f) {
+            float byH = (availH - Math.max(0, rows - 1) * AE_GAP) / (rows * fullH);
+            if (byH < scale) scale = byH;
+        }
+        if (scale > 1f) scale = 1f;
+        if (scale < AE_MIN_SCALE) scale = AE_MIN_SCALE;
+        return scale;
+    }
+
+    /**
+     * True when two front tiles share more than {@code allowShare} pixels of both axes.
+     * Used by the crowded-board layout test. Feathered copies may share a title sliver.
+     */
+    public static boolean tilesOverlap(HandLayout.Pose a, HandLayout.Pose b, float allowShare) {
+        if (a == null || b == null) return false;
+        float dx = Math.abs(a.cx - b.cx);
+        float dy = Math.abs(a.cy - b.cy);
+        float ox = (a.w + b.w) * 0.5f - dx;
+        float oy = (a.h + b.h) * 0.5f - dy;
+        return ox > allowShare && oy > allowShare;
     }
 
     /**
@@ -1475,56 +1602,82 @@ public final class BattlefieldLayout {
     private static LandFit fitLandPiles(int count, float fullW, float fullH, float laneW, float laneH) {
         int n = Math.max(1, count);
         LandFit fit = new LandFit();
-        fit.bands = 1;
-        fit.across = n;
-        fit.scale = landUniqueScale(n, 1, fullW, fullH, laneW, laneH);
-        if (n > 1 && landNeedsSecondRow(n, fullW, fullH, laneW)) {
-            fit.bands = 2;
-            fit.across = (n + 1) / 2;
-            float h2 = laneH;
-            if (Float.isNaN(h2) || h2 < 8f) h2 = 2f * fullH + 8f;
-            fit.scale = landUniqueScale(fit.across, 2, fullW, fullH, laneW, h2);
+        float lane = Math.max(40f, laneW);
+        for (int bands = 1; bands <= n; bands++) {
+            int across = (n + bands - 1) / bands;
+            float hAvail = laneH;
+            if (Float.isNaN(hAvail) || hAvail < 8f) {
+                hAvail = bands * fullH + Math.max(0, bands - 1) * 8f;
+            }
+            float scale = landUniqueScale(across, bands, fullW, fullH, lane, hAvail);
+            fit.bands = bands;
+            fit.across = across;
+            fit.scale = scale;
+            if (!landRowTooTight(across, fullW * scale, fullH * scale, lane)) break;
         }
         if (fit.scale > 1f) fit.scale = 1f;
         if (fit.scale < LAND_MIN_SCALE) fit.scale = LAND_MIN_SCALE;
+        // Min-scale clamp can re-tighten a row — wrap again until fronts stay clear.
+        while (fit.bands < n
+                && landRowTooTight(fit.across, fullW * fit.scale, fullH * fit.scale, lane)) {
+            fit.bands++;
+            fit.across = (n + fit.bands - 1) / fit.bands;
+            float hAvail = laneH;
+            if (Float.isNaN(hAvail) || hAvail < 8f) {
+                hAvail = fit.bands * fullH + Math.max(0, fit.bands - 1) * 8f;
+            }
+            fit.scale = landUniqueScale(fit.across, fit.bands, fullW, fullH, lane, hAvail);
+            if (fit.scale < LAND_MIN_SCALE) fit.scale = LAND_MIN_SCALE;
+        }
         return fit;
     }
 
     /** One row at minimum scale still covers the middle front. */
     private static boolean landNeedsSecondRow(int count, float fullW, float fullH, float laneW) {
-        int n = Math.max(1, count);
-        if (n <= 1) return false;
         float cw = fullW * LAND_MIN_SCALE;
         float ch = fullH * LAND_MIN_SCALE;
+        return landRowTooTight(count, cw, ch, laneW);
+    }
+
+    /** True when {@code count} tiles of size cw×ch need more than {@code laneW} at {@link #landFrontStep}. */
+    private static boolean landRowTooTight(int count, float cw, float ch, float laneW) {
+        int n = Math.max(1, count);
+        if (n <= 1) return false;
         float step = landFrontStep(cw, ch);
         float foot = landTiltFootprint(cw, ch);
         return (n - 1) * step + foot > Math.max(40f, laneW) + 0.5f;
     }
 
     /**
-     * Scale so unique fronts fit with at most a title-bar sliver of overlap,
-     * including the 15° tap box. Height is a second clamp when two rows share the pocket.
+     * Largest scale where unique fronts fit under {@link #landFrontStep} (no buried
+     * middle tile) and under the pocket height. Prefers wrapping via {@link #fitLandPiles}.
      */
     private static float landUniqueScale(int across, int bands, float fullW, float fullH,
                                           float laneW, float laneH) {
         int n = Math.max(1, across);
         int rows = Math.max(1, bands);
-        float base = landTiltFootprint(fullW, fullH);
-        if (base < 1f) return 1f;
-        float scale = 1f;
-        float comfort = n * base + Math.max(0, n - 1) * LAND_TILT_GAP;
-        if (comfort > laneW) {
-            float room = laneW + Math.max(0, n - 1) * LAND_TITLE_SLIVER;
-            scale = room / (n * base);
+        float lane = Math.max(40f, laneW);
+        float lo = LAND_MIN_SCALE;
+        float hi = 1f;
+        float best = LAND_MIN_SCALE;
+        for (int i = 0; i < 18; i++) {
+            float mid = (lo + hi) * 0.5f;
+            float cw = fullW * mid;
+            float ch = fullH * mid;
+            float foot = landTiltFootprint(cw, ch);
+            float step = n <= 1 ? 0f : landFrontStep(cw, ch);
+            float needW = n <= 1 ? foot : (n - 1) * step + foot;
+            boolean widthOk = needW <= lane + 0.5f;
+            boolean heightOk = Float.isNaN(laneH) || laneH < 8f
+                    || rows * ch + Math.max(0, rows - 1) * 8f <= laneH + 0.5f;
+            if (widthOk && heightOk) {
+                best = mid;
+                lo = mid;
+            } else {
+                hi = mid;
+            }
         }
-        if (!Float.isNaN(laneH) && laneH > 8f && fullH > 1f) {
-            float gapLine = 8f;
-            float byH = (laneH - Math.max(0, rows - 1) * gapLine) / (rows * fullH);
-            if (byH < scale) scale = byH;
-        }
-        if (scale > 1f) scale = 1f;
-        if (scale < LAND_MIN_SCALE) scale = LAND_MIN_SCALE;
-        return scale;
+        return best;
     }
 
     /**
@@ -2332,7 +2485,40 @@ public final class BattlefieldLayout {
     }
 
     public static float dividerY(float windowH) {
-        return DIVIDER_FRAC * Math.max(windowH, 1f);
+        float h = Math.max(windowH, 1f);
+        if (soloSide == Side.YOU) return h - 2f;
+        if (soloSide == Side.OPPONENT) return 2f;
+        return activeDividerFrac * h;
+    }
+
+    /** Classic half/half, or asymmetric when {@code youBig} flips which board is large. */
+    public static void setSplitFocus(boolean youBig) {
+        soloSide = null;
+        activeDividerFrac = youBig ? DIVIDER_YOU_BIG : DIVIDER_OPP_BIG;
+    }
+
+    /** One seat fills the window (main = you, pop-out = opponent). */
+    public static void setSoloSide(Side side) {
+        soloSide = side;
+        activeDividerFrac = DIVIDER_FRAC;
+    }
+
+    /** Restore the default 50/50 split. */
+    public static void clearBoardFocus() {
+        soloSide = null;
+        activeDividerFrac = DIVIDER_FRAC;
+    }
+
+    public static Side soloSide() {
+        return soloSide;
+    }
+
+    public static boolean youBoardBig() {
+        return soloSide == null && activeDividerFrac <= (DIVIDER_YOU_BIG + DIVIDER_OPP_BIG) * 0.5f;
+    }
+
+    public static float activeDividerFrac() {
+        return activeDividerFrac;
     }
 
     public static boolean inYourHalf(float windowH, float layoutY) {
