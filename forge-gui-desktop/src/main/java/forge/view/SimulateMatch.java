@@ -227,6 +227,8 @@ public class SimulateMatch {
             if (sw.isStarted()) {
                 sw.stop();
             }
+            // Flush any open commander-cast diag turn summaries for the finished game.
+            forge.ai.deckguide.CommanderCastDiag.flushAll();
             g1.setGameOver(GameEndReason.Draw);
         }
 
