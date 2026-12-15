@@ -40,5 +40,6 @@ public class GenericCommanderAiTest {
     @Test
     public void propertyNameStable() {
         Assert.assertEquals(GenericCommanderAi.PROP, "forge.ai.genericCommander");
+        Assert.assertEquals(GenericCommanderAi.PROP_MULLIGAN_FLOOR, "forge.ai.commanderMulliganFloor");
     }
 }

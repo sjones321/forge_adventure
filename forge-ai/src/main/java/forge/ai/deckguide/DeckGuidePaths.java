@@ -41,6 +41,12 @@ public final class DeckGuidePaths {
      * Default on; set {@code false} to A/B against stock.
      */
     public static final String PROP_GENERIC_COMMANDER_AI = forge.ai.GenericCommanderAi.PROP;
+    /**
+     * Hard London mulligan floor for Commander-family (never below 5). Default on;
+     * independent of {@link #PROP_GENERIC_COMMANDER_AI}.
+     */
+    public static final String PROP_COMMANDER_MULLIGAN_FLOOR =
+            forge.ai.GenericCommanderAi.PROP_MULLIGAN_FLOOR;
 
     /** Preference key mirrored into {@link #PROP_DECK_GUIDES_DIR} by the GUI at startup. */
     public static final String PREF_DECK_GUIDES_DIR = "DECK_GUIDES_DIR";
