@@ -88,7 +88,21 @@ public final class GenericRampAi {
             if (sa.isSpell() || sa.isTrigger() || sa.isReplacementAbility() || sa.isManaAbility()) {
                 continue;
             }
-            return false; // non-mana activated ability: not mainly a mana rock
+            // Draw rocks (Mind Stone, Commander's Sphere, Lockets, Orazca Relic): a non-mana
+            // activated ability is fine if it sacrifices the rock itself and nothing else.
+            Cost ac = sa.getPayCosts();
+            if (ac != null && ac.hasSpecificCostType(CostSacrifice.class) && !sacrificesOther(ac)) {
+                boolean selfSac = false;
+                for (CostPart part : ac.getCostParts()) {
+                    if (part instanceof CostSacrifice && part.payCostFromSource()) {
+                        selfSac = true;
+                    }
+                }
+                if (selfSac) {
+                    continue;
+                }
+            }
+            return false; // other non-mana activated ability: not mainly a mana rock
         }
         for (SpellAbility ma : card.getManaAbilities()) {
             if (!isManaApi(ma)) {
@@ -223,6 +237,25 @@ public final class GenericRampAi {
             }
         }
         return false;
+    }
+
+    /**
+     * Counterspell targeting: true if {@code tgt} is a pure ramp spell (land ramp or a mana rock)
+     * that is usually not worth spending a counterspell card on.
+     */
+    public static boolean isRampSpellToSpareFromCounter(SpellAbility tgt) {
+        if (!enabled() || tgt == null || !tgt.isSpell() || tgt.getHostCard() == null) {
+            return false;
+        }
+        Card card = tgt.getHostCard();
+        if (card.isCreature() && !isManaDork(card)) {
+            // land-ramp creatures like Wood Elves are still ramp, keep checking below
+        }
+        if (tgt.getPayCosts() != null && tgt.getPayCosts().getTotalMana() != null
+                && tgt.getPayCosts().getTotalMana().getCMC() > 4) {
+            return false;
+        }
+        return isRamp(tgt);
     }
 
     /** Narrow RemoveDeck:All exception: mana rocks whose main job is producing mana. */

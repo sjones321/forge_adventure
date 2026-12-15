@@ -111,6 +111,7 @@ public class GameAction {
             zoneTo.add(c, position, CardCopyService.getLKICopy(c));
             checkStaticAbilities();
             game.getTriggerHandler().registerActiveTrigger(c, true);
+            forge.game.FullAiLog.onZoneChange(c, zoneFrom, zoneTo);
             game.fireEvent(new GameEventCardChangeZone(c, zoneFrom, zoneTo));
             return c;
         }
@@ -593,6 +594,7 @@ public class GameAction {
         }
 
         // play the change zone sound
+        forge.game.FullAiLog.onZoneChange(c, zoneFrom, zoneTo);
         game.fireEvent(new GameEventCardChangeZone(c, zoneFrom, zoneTo));
 
         game.getTriggerHandler().clearActiveTriggers(copied, null);

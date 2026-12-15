@@ -213,6 +213,7 @@ public class SimulateMatch {
 
         final Game g1 = mc.createGame();
         g1.setNoGUIUser();
+        if (forge.game.FullAiLog.enabled()) forge.game.FullAiLog.setSimMode(true);
         // will run match in the same thread
         try {
             TimeLimitedCodeBlock.runWithTimeout(() -> {
@@ -239,8 +240,13 @@ public class SimulateMatch {
             log = g1.getGameLog().getLogEntries(GameLogEntryType.MATCH_RESULTS);
         }
         Collections.reverse(log);
-        for (GameLogEntry l : log) {
-            System.out.println(l);
+        if (forge.game.FullAiLog.enabled()) {
+            // merge buffered [FullLog] lines into the game log in chronological order
+            forge.game.FullAiLog.printSimGame(g1, log, outputGamelog);
+        } else {
+            for (GameLogEntry l : log) {
+                System.out.println(l);
+            }
         }
 
         // If both players life totals to 0 in a single turn, the game should end in a draw

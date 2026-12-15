@@ -811,6 +811,7 @@ public class Game {
         result.setTurnsPlayed(getPhaseHandler().getTurn());
 
         outcome = result;
+        forge.game.FullAiLog.onGameOver(this);
         if (maingame == null) {
             match.addGamePlayed(this);
         }

@@ -108,6 +108,7 @@ public class PhaseHandler implements java.io.Serializable, IHasForgeLog {
         if (phase == phase0) { return; }
         phase = phase0;
         game.updatePhaseForView();
+        forge.game.FullAiLog.onPhaseChange(game, phase0);
     }
 
     public final int getTurn() {
@@ -308,6 +309,7 @@ public class PhaseHandler implements java.io.Serializable, IHasForgeLog {
                     game.getStack().freezeStack(null);
                     declareAttackersTurnBasedAction();
                     game.getStack().unfreezeStack();
+                    forge.game.FullAiLog.onAttackersDeclared(game, combat);
 
                     givePriorityToPlayer = inCombat();
                     break;
@@ -317,6 +319,7 @@ public class PhaseHandler implements java.io.Serializable, IHasForgeLog {
                     game.getStack().freezeStack(null);
                     declareBlockersTurnBasedAction();
                     game.getStack().unfreezeStack();
+                    forge.game.FullAiLog.onBlockersDeclared(game, combat);
                     break;
 
                 case COMBAT_FIRST_STRIKE_DAMAGE:
