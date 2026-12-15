@@ -50,6 +50,14 @@ public class DestroyAllAi extends SpellAbilityAi {
     }
 
     public static AiAbilityDecision doMassRemovalLogic(Player ai, SpellAbility sa) {
+        AiAbilityDecision decision = doMassRemovalLogicBase(ai, sa);
+        if (decision.willingToPlay() && SmartWipeAi.enabled() && SmartWipeAi.shouldHoldWipe(ai, sa)) {
+            return new AiAbilityDecision(0, AiPlayDecision.CantPlayAi);
+        }
+        return decision;
+    }
+
+    private static AiAbilityDecision doMassRemovalLogicBase(Player ai, SpellAbility sa) {
         final Card source = sa.getHostCard();
         final String logic = sa.getParamOrDefault("AILogic", "");
 

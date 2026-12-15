@@ -52,8 +52,22 @@ public class BranchAi extends SpellAbilityAi {
             return new AiAbilityDecision(sa.isTargetNumberValid() ? 100 : 0, sa.isTargetNumberValid() ? AiPlayDecision.WillPlay : AiPlayDecision.CantPlayAi);
         }
 
+        // Branching sweepers (e.g. Kirtar's Wrath) skip the mass-removal checks; apply the smart wipe check here.
+        if (SmartWipeAi.enabled() && SmartWipeAi.isBranchingMassRemoval(sa) && SmartWipeAi.shouldHoldWipe(aiPlayer, massRemovalPart(sa))) {
+            return new AiAbilityDecision(0, AiPlayDecision.CantPlayAi);
+        }
+
         // TODO: expand for other cases where the AI is needed to make a decision on a branch
         return new AiAbilityDecision(100, AiPlayDecision.WillPlay);
+    }
+
+    private static SpellAbility massRemovalPart(SpellAbility sa) {
+        for (SpellAbility p : new SpellAbility[] {sa, sa.getSubAbility(), sa.getAdditionalAbility("TrueSubAbility"), sa.getAdditionalAbility("FalseSubAbility")}) {
+            if (p != null && SmartWipeAi.isMassRemovalApi(p)) {
+                return p;
+            }
+        }
+        return sa;
     }
 
     @Override

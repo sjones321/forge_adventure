@@ -42,6 +42,9 @@ public class  DamageAllAi extends SpellAbilityAi {
             // look for other value in this (damaging creatures or
             // creatures + player, e.g. Pestilence, etc.)
              if (evaluateDamageAll(ai, sa, source, dmg) > 0) {
+                 if (SmartWipeAi.enabled() && SmartWipeAi.shouldHoldWipe(ai, sa)) {
+                     return new AiAbilityDecision(0, AiPlayDecision.CantPlayAi);
+                 }
                  return new AiAbilityDecision(100, AiPlayDecision.WillPlay);
              }
              return new AiAbilityDecision(0, AiPlayDecision.CantPlayAi);
